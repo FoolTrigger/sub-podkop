@@ -1189,11 +1189,11 @@ subscription_check_nodes() {
                 ) as $kept_outbounds |
                 (
                     if $mode == "minimal" then
-                        [{tag: "probe-dns", type: "udp", server: "1.1.1.1", server_port: 53, detour: $direct_tag}]
+                        [{tag: "probe-dns", type: "udp", server: "1.1.1.1", server_port: 53}]
                     else
                         ((.dns.servers // [])
                             | map(select((.type? // "") != "fakeip" and (.address? // "") != "fakeip"))
-                            | map(if (.type? // "") != "local" and .detour? != null then .detour = $direct_tag else . end))
+                            | map(del(.detour)))
                     end
                 ) as $dns_servers |
                 ($dns_servers | map(.tag // empty)) as $dns_tags |
@@ -1245,7 +1245,7 @@ subscription_check_nodes() {
             ' "$sing_box_config_path" > "$probe_cfg" 2> "$probe_err_file" || : > "$probe_cfg"
 
             if [ ! -s "$probe_cfg" ]; then
-                probe_err="$(head -n 2 "$probe_err_file" 2> /dev/null | tr '\n' ' ')"
+                probe_err="$(head -n 2 "$probe_err_file" 2> /dev/null | awk '{gsub(/\033\[[0-9;]*m/, "")}1' | tr '\n' ' ')"
                 continue
             fi
 
@@ -1262,7 +1262,7 @@ subscription_check_nodes() {
                     if ! kill -0 "$probe_pid" 2> /dev/null; then
                         wait "$probe_pid" 2> /dev/null || true
                         probe_pid=""
-                        probe_err="$(head -n 2 "$probe_err_file" 2> /dev/null | tr '\n' ' ')"
+                        probe_err="$(head -n 2 "$probe_err_file" 2> /dev/null | awk '{gsub(/\033\[[0-9;]*m/, "")}1' | tr '\n' ' ')"
                         break
                     fi
                     sleep 1
@@ -1278,7 +1278,7 @@ subscription_check_nodes() {
                     probe_err="probe clash_api did not respond on 127.0.0.1:14690"
                 fi
             else
-                probe_err="$(head -n 2 "$probe_err_file" 2> /dev/null | tr '\n' ' ')"
+                probe_err="$(head -n 2 "$probe_err_file" 2> /dev/null | awk '{gsub(/\033\[[0-9;]*m/, "")}1' | tr '\n' ' ')"
             fi
         done
     else
