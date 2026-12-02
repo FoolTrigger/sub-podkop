@@ -49,6 +49,53 @@ die() { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
 cleanup() { rm -rf "$WORK"; }
 trap cleanup EXIT
 
+FETCH_ERR=""
+_run_fetch() {
+    _rf_proxy="$1"
+    _rf_out="$2"
+    shift 2
+    _rf_err="$WORK/fetch.err"
+    rm -f "$_rf_out" "$_rf_err"
+    if [ -n "$_rf_proxy" ]; then
+        http_proxy="$_rf_proxy" https_proxy="$_rf_proxy" "$@" 2> "$_rf_err"
+    else
+        "$@" 2> "$_rf_err"
+    fi
+    _rf_rc=$?
+    if [ "$_rf_rc" -eq 0 ] && [ -s "$_rf_out" ]; then
+        rm -f "$_rf_err"
+        return 0
+    fi
+    if [ -s "$_rf_err" ]; then
+        FETCH_ERR="$(tail -n 2 "$_rf_err" | tr '\r\n' '  ' | sed 's/[[:space:]]\{1,\}/ /g; s/^ //; s/ $//')"
+    fi
+    rm -f "$_rf_out" "$_rf_err"
+    return 1
+}
+
+fetch_file() {
+    _ff_url="$1"
+    _ff_out="$2"
+    FETCH_ERR=""
+
+    if command -v curl > /dev/null 2>&1; then
+        _run_fetch "" "$_ff_out" curl -fsSL --connect-timeout 15 --max-time 120 -o "$_ff_out" "$_ff_url" && return 0
+        _run_fetch "" "$_ff_out" curl -4 -fsSL --connect-timeout 15 --max-time 120 -o "$_ff_out" "$_ff_url" && return 0
+    fi
+    if command -v wget > /dev/null 2>&1; then
+        _run_fetch "" "$_ff_out" wget -O "$_ff_out" "$_ff_url" && return 0
+    fi
+    if (ss -lnt 2> /dev/null || netstat -lnt 2> /dev/null) | grep -q '127\.0\.0\.1:4534'; then
+        if command -v curl > /dev/null 2>&1; then
+            _run_fetch "" "$_ff_out" curl -x http://127.0.0.1:4534 -fsSL --connect-timeout 15 --max-time 120 -o "$_ff_out" "$_ff_url" && return 0
+        fi
+        if command -v wget > /dev/null 2>&1; then
+            _run_fetch "http://127.0.0.1:4534" "$_ff_out" wget -O "$_ff_out" "$_ff_url" && return 0
+        fi
+    fi
+    return 1
+}
+
 DO_ADDON=1
 DO_CORE=1
 DO_UNINSTALL=0
@@ -91,7 +138,7 @@ done
 mkdir -p "$WORK"
 
 [ "$(id -u)" = "0" ] || die "нужны права root"
-command -v wget > /dev/null 2>&1 || die "не найден wget"
+command -v curl > /dev/null 2>&1 || command -v wget > /dev/null 2>&1 || die "не найден ни curl, ни wget"
 
 # Reads a line from /dev/tty (works even with "wget -O - ... | sh") or stdin
 prompt_read() {
@@ -354,7 +401,7 @@ luci-i18n-podkop-ru-${TAG_CLEAN}.ipk
     for fname in $PKGS; do
         url="$BASE_DL/$fname"
         say "Скачиваю $fname..."
-        wget -qO "$PK_WORK/$fname" "$url" || die "не удалось скачать $url"
+        fetch_file "$url" "$PK_WORK/$fname" || die "не удалось скачать $url${FETCH_ERR:+ ($FETCH_ERR)}"
         [ -s "$PK_WORK/$fname" ] || die "скачанный файл $fname пуст"
     done
     : > "$PK_WORK/.ready"
@@ -412,7 +459,7 @@ get_payload() {
     fi
     case "$RAW_BASE" in *OWNER/REPO*) die "RTR_SUBS_RAW не задан" ;; esac
     for f in podkop subscription.sh main.js section.js podkop.ru.lmo; do
-        wget -qO "$PAYLOAD/$f" "$RAW_BASE/files/$f" || die "не удалось скачать $f из $RAW_BASE/files/$f"
+        fetch_file "$RAW_BASE/files/$f" "$PAYLOAD/$f" || die "не удалось скачать $f из $RAW_BASE/files/$f${FETCH_ERR:+ ($FETCH_ERR)}"
         [ -s "$PAYLOAD/$f" ] || die "скачанный файл $f пуст"
     done
     : > "$PAYLOAD/.ready"
@@ -618,7 +665,7 @@ expected_sha256() {
         return
     fi
     # a version other than the pinned one: ask the release metadata
-    wget -qO "$WORK/release.json" "https://api.github.com/repos/$PE_REPO/releases/tags/v$PE_VERSION" 2> /dev/null || return 0
+    fetch_file "https://api.github.com/repos/$PE_REPO/releases/tags/v$PE_VERSION" "$WORK/release.json" || return 0
     if command -v jq > /dev/null 2>&1; then
         jq -r --arg n "$1" '.assets[]? | select(.name == $n) | .digest // empty' "$WORK/release.json" 2> /dev/null | sed 's/^sha256://'
     elif command -v jsonfilter > /dev/null 2>&1; then
@@ -657,7 +704,7 @@ prepare_core() {
     url="https://github.com/$PE_REPO/releases/download/v$PE_VERSION/$CORE_FILE"
 
     say "Архитектура: $CORE_ARCH. Скачиваю $CORE_FILE"
-    if ! wget -qO "$WORK/$CORE_FILE" "$url"; then
+    if ! fetch_file "$url" "$WORK/$CORE_FILE"; then
         if [ "$CORE_EXT" = "apk" ]; then
             SHORT_ARCH="$(apk --print-arch 2> /dev/null || true)"
             if [ -n "$SHORT_ARCH" ] && [ "$SHORT_ARCH" != "$CORE_ARCH" ]; then
@@ -665,12 +712,12 @@ prepare_core() {
                 CORE_ARCH="$SHORT_ARCH"
                 CORE_FILE="${PE_FLAVOR}_${PE_VERSION}_openwrt_${CORE_ARCH}.${CORE_EXT}"
                 url="https://github.com/$PE_REPO/releases/download/v$PE_VERSION/$CORE_FILE"
-                wget -qO "$WORK/$CORE_FILE" "$url" || die "не удалось скачать $url"
+                fetch_file "$url" "$WORK/$CORE_FILE" || die "не удалось скачать $url${FETCH_ERR:+ ($FETCH_ERR)}"
             else
-                die "не удалось скачать $url"
+                die "не удалось скачать $url${FETCH_ERR:+ ($FETCH_ERR)}"
             fi
         else
-            die "не удалось скачать $url"
+            die "не удалось скачать $url${FETCH_ERR:+ ($FETCH_ERR)}"
         fi
     fi
 
@@ -738,11 +785,11 @@ fi
 
 if [ "$DO_CLEAN" = "1" ]; then
     ask_keep_config "y"
-    save_user_config
-    # Download all required files BEFORE removing the current installation
+    # Download all required files BEFORE backing up or removing the current installation
     prepare_podkop_base
     get_payload
     [ "$DO_CORE" = "1" ] && prepare_core
+    save_user_config
     purge_podkop_all
     install_podkop_base
     install_addon
