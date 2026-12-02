@@ -2731,10 +2731,13 @@ Available commands:
     restart                 Restart podkop service
     main                    Run main podkop process
     list_update             Update domain lists
-    subscription_update     Update subscriptions [section] and reload podkop if links changed
-    get_subscription_links  Get the cached subscription links of a section in JSON format
-    get_subscription_info   Get subscription metadata (updated time, count, userinfo) in JSON format
-    get_subscription_hwid   Get the automatic HWID of this router in JSON format
+    subscription_update           Update subscriptions [section] and reload podkop if links changed
+    get_subscription_links        Get the cached subscription links of a section in JSON format
+    get_subscription_info         Get subscription metadata (updated time, count, userinfo) in JSON format
+    get_subscription_hwid         Get the automatic HWID of this router in JSON format
+    check_subscription_nodes      Check real exit IP and country of subscription nodes [section]
+    start_subscription_node_check Start background IP/country check for a subscription [section]
+    get_subscription_node_check   Get IP/country check progress and results in JSON format
     check_proxy             Check proxy connectivity
     check_nft               Check NFT rules
     check_nft_rules         Check NFT rules status
@@ -2784,6 +2787,15 @@ get_subscription_links)
     ;;
 get_subscription_info)
     subscription_get_info_json "$2"
+    ;;
+check_subscription_nodes)
+    subscription_check_nodes "$2"
+    ;;
+start_subscription_node_check)
+    subscription_start_node_check "$2"
+    ;;
+get_subscription_node_check)
+    subscription_get_node_check_json "$2"
     ;;
 get_subscription_hwid)
     printf '"%s"\n' "$(subscription_generate_hwid)"

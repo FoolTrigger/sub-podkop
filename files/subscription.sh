@@ -64,6 +64,10 @@ subscription_meta_file() {
     echo "$SUBSCRIPTION_CACHE_DIR/$1.filter"
 }
 
+subscription_nodes_file() {
+    echo "$SUBSCRIPTION_CACHE_DIR/$1.nodes"
+}
+
 # Generates a stable HWID of this router
 subscription_generate_hwid() {
     local mac
@@ -169,7 +173,7 @@ _subscription_proxy_reachable() {
 }
 
 # Downloads the subscription into a file; prints the first line of curl's error, if any
-# Sets SUBSCRIPTION_LAST_USERINFO from the response header if present.
+# Writes the subscription-userinfo response header (if any) to "$output.userinfo".
 # Arguments: url, output file, hwid (may be empty), user agent, timeout, proxy address (may be empty)
 _subscription_download() {
     local url="$1"
@@ -179,10 +183,11 @@ _subscription_download() {
     local timeout="$5"
     local proxy="$6"
 
-    local error_file headers_file status
+    local error_file headers_file userinfo_file status
     error_file="$output.err"
     headers_file="$output.hdr"
-    SUBSCRIPTION_LAST_USERINFO=""
+    userinfo_file="$output.userinfo"
+    : > "$userinfo_file"
 
     set -- -fsSL --connect-timeout 8 --max-time "$timeout" -A "$user_agent" -D "$headers_file" -o "$output"
     if [ -n "$hwid" ]; then
@@ -195,7 +200,7 @@ _subscription_download() {
     status=$?
 
     if [ "$status" -eq 0 ] && [ -s "$headers_file" ]; then
-        SUBSCRIPTION_LAST_USERINFO="$(tr -d '\r' < "$headers_file" | grep -i '^subscription-userinfo:' | tail -n 1 | sed 's/^[^:]*:[[:space:]]*//')"
+        tr -d '\r' < "$headers_file" | grep -i '^subscription-userinfo:' | tail -n 1 | sed 's/^[^:]*:[[:space:]]*//' > "$userinfo_file"
     fi
 
     head -n 1 "$error_file" 2> /dev/null || true
@@ -471,46 +476,84 @@ _subscription_filter_by_name() {
     done
 }
 
-# Writes section metadata (.info) atomically from SUBSCRIPTION_LAST_USERINFO and counts
+# Extracts subscription-userinfo fallback from JSON body or #Subscription-Userinfo comment
+_subscription_extract_body_userinfo() {
+    local file="$1"
+    local first json_ui
+
+    [ -s "$file" ] || return 0
+    first="$(_subscription_first_char "$file")"
+    if [ "$first" = "{" ]; then
+        json_ui="$(_subscription_strip_bom < "$file" | jq -r '
+            def to_epoch:
+                if type == "number" then (if . > 1000000000000 then (. / 1000 | floor) else floor end)
+                elif type == "string" then
+                    if test("^[0-9]+$") then (tonumber | if . > 1000000000000 then (. / 1000 | floor) else floor end)
+                    elif test("^[0-9]{4}-[0-9]{2}-[0-9]{2}") then (sub("\\.[0-9]+"; "") | sub("Z$"; "") | strptime("%Y-%m-%dT%H:%M:%S")? // empty | mktime)
+                    else empty end
+                else empty end;
+            (.expire // .user.expire // .response.expireAt // .expireAt // .subscription_expire // empty) as $exp |
+            (.data_limit // .user.data_limit // .trafficLimitBytes // .response.trafficLimitBytes // 0) as $tot |
+            (.used_traffic // .user.used_traffic // .usedTrafficBytes // .response.usedTrafficBytes // 0) as $used |
+            (($exp | to_epoch?) // 0) as $e |
+            if ($e > 0 or ($tot | tonumber? // 0) > 0 or ($used | tonumber? // 0) > 0) then
+                "upload=0; download=\($used | tonumber? // 0); total=\($tot | tonumber? // 0); expire=\($e)"
+            else empty end
+        ' 2> /dev/null || true)"
+        if [ -n "$json_ui" ]; then
+            printf '%s\n' "$json_ui"
+            return 0
+        fi
+    fi
+
+    _subscription_extract_links "$file" 2> /dev/null | tr -d '\r' | grep -i '^#[[:space:]]*subscription-userinfo:' | head -n 1 | sed 's/^#[^:]*:[[:space:]]*//'
+}
+
+# Writes section metadata (.info) atomically from userinfo string and counts
 _subscription_write_info() {
     local section="$1"
     local node_count="$2"
     local total_nodes="$3"
-    local info info_tmp now upload download total expire has_userinfo
+    local userinfo_str="$4"
+    local info info_tmp now json_line
 
     info="$(subscription_info_file "$section")"
     info_tmp="$info.tmp"
     now="$(date +%s 2> /dev/null || echo 0)"
-    upload=0
-    download=0
-    total=0
-    expire=0
-    has_userinfo=false
 
-    if [ -n "$SUBSCRIPTION_LAST_USERINFO" ]; then
-        eval "$(printf '%s' "$SUBSCRIPTION_LAST_USERINFO" | awk -F';' '
-            {
-                for (i = 1; i <= NF; i++) {
-                    gsub(/^[ \t]+|[ \t]+$/, "", $i)
-                    eq = index($i, "=")
-                    if (eq > 1) {
-                        k = tolower(substr($i, 1, eq - 1))
-                        v = substr($i, eq + 1)
-                        gsub(/[^0-9]/, "", v)
-                        if (v != "" && (k == "upload" || k == "download" || k == "total" || k == "expire")) {
-                            printf "%s=%s\n", k, v
-                            found = 1
+    # Use awk floating-point (53-bit exact) so >2GB byte counts or ms timestamps never overflow 32-bit ash
+    json_line="$(printf '%s' "$userinfo_str" | awk -F';' -v now="$now" -v ncnt="$node_count" -v tcnt="$total_nodes" '
+        BEGIN { upload = 0; download = 0; total = 0; expire = 0; has = 0 }
+        {
+            for (i = 1; i <= NF; i++) {
+                gsub(/^[ \t]+|[ \t]+$/, "", $i)
+                eq = index($i, "=")
+                if (eq > 1) {
+                    k = tolower(substr($i, 1, eq - 1))
+                    v = substr($i, eq + 1)
+                    gsub(/[^0-9]/, "", v)
+                    if (v != "") {
+                        val = v + 0
+                        if (k == "upload") { upload = val; has = 1 }
+                        else if (k == "download") { download = val; has = 1 }
+                        else if (k == "total") { total = val; has = 1 }
+                        else if (k == "expire") {
+                            if (val > 1000000000000) val = int(val / 1000)
+                            expire = val
+                            has = 1
                         }
                     }
                 }
-                if (found) printf "has_userinfo=true\n"
-            }')"
-    fi
+            }
+        }
+        END {
+            printf "{\"exists\":true,\"updated_at\":%.0f,\"node_count\":%d,\"total_nodes\":%d,\"has_userinfo\":%s,\"upload\":%.0f,\"download\":%.0f,\"total\":%.0f,\"expire\":%.0f}\n",
+                now + 0, ncnt + 0, tcnt + 0, (has ? "true" : "false"), upload, download, total, expire
+        }')"
 
     mkdir -p "$SUBSCRIPTION_CACHE_DIR"
     chmod 700 "$SUBSCRIPTION_CACHE_DIR"
-    printf '{"exists":true,"updated_at":%s,"node_count":%s,"total_nodes":%s,"has_userinfo":%s,"upload":%s,"download":%s,"total":%s,"expire":%s}\n' \
-        "$now" "$node_count" "$total_nodes" "$has_userinfo" "$upload" "$download" "$total" "$expire" > "$info_tmp" \
+    printf '%s\n' "$json_line" > "$info_tmp" \
         && chmod 600 "$info_tmp" && mv "$info_tmp" "$info" || rm -f "$info_tmp"
 }
 
@@ -554,13 +597,14 @@ subscription_refresh() {
     raw="$(mktemp)"
     links="$(mktemp)"
 
-    local attempt error downloaded=1
+    local attempt error downloaded=1 userinfo_str=""
     for attempt in "$proxy_address" ""; do
         [ -z "$attempt" ] && [ -n "$proxy_address" ] && log "Retrying the subscription of $section without proxy" "debug"
         : > "$raw"
         error="$(_subscription_download "$url" "$raw" "$hwid" "$user_agent" "$timeout" "$attempt")"
         if [ -s "$raw" ]; then
             downloaded=0
+            userinfo_str="$(cat "$raw.userinfo" 2> /dev/null || true)"
             break
         fi
         log "Cannot download the subscription of $section: ${error:-empty response}" "warn"
@@ -568,10 +612,11 @@ subscription_refresh() {
     done
 
     if [ "$downloaded" -ne 0 ]; then
-        rm -f "$raw" "$links"
+        rm -f "$raw" "$raw.userinfo" "$links"
         return 1
     fi
 
+    [ -n "$userinfo_str" ] || userinfo_str="$(_subscription_extract_body_userinfo "$raw")"
     _subscription_extract_links "$raw" | _subscription_filter_links > "$links"
 
     # A JSON page of a panel may only point to the real subscription URL
@@ -584,9 +629,17 @@ subscription_refresh() {
             if [ ! -s "$raw" ] && [ -n "$proxy_address" ]; then
                 error="$(_subscription_download "$real_url" "$raw" "$hwid" "$user_agent" "$timeout" "")"
             fi
-            [ -s "$raw" ] && _subscription_extract_links "$raw" | _subscription_filter_links > "$links"
+            if [ -s "$raw" ]; then
+                local real_ui
+                real_ui="$(cat "$raw.userinfo" 2> /dev/null || true)"
+                [ -n "$real_ui" ] && userinfo_str="$real_ui"
+                [ -n "$userinfo_str" ] || userinfo_str="$(_subscription_extract_body_userinfo "$raw")"
+                _subscription_extract_links "$raw" | _subscription_filter_links > "$links"
+            fi
         fi
     fi
+
+    rm -f "$raw.userinfo"
 
     cache="$(subscription_cache_file "$section")"
     meta_file="$(subscription_meta_file "$section")"
@@ -671,7 +724,7 @@ subscription_refresh() {
         log "Subscription of $section is up to date: $count links" "debug"
     fi
 
-    _subscription_write_info "$section" "$count" "$total"
+    _subscription_write_info "$section" "$count" "$total" "$userinfo_str"
 
     rm -f "$raw" "$links"
     return 0
@@ -848,4 +901,504 @@ add_subscription_cron_job() {
 
 remove_subscription_cron_job() {
     (crontab -l 2> /dev/null | grep -v "/usr/bin/podkop subscription_update" || true) | crontab -
+}
+
+# Extracts ISO 3166-1 alpha-2 country code from a node name (flag emoji, RU/EN country/city, or ISO token).
+# Prints 2-letter uppercase code or empty string.
+_subscription_expected_country() {
+    printf '%s\n' "$1" | awk '
+    BEGIN {
+        for (b = 1; b <= 255; b++) ord[sprintf("%c", b)] = b
+        az = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    }
+    function flag_cc(s,    n, i, b1, b2, b3, b4, c2) {
+        n = length(s)
+        for (i = 1; i + 7 <= n; i++) {
+            b1 = ord[substr(s, i, 1)]
+            b2 = ord[substr(s, i+1, 1)]
+            b3 = ord[substr(s, i+2, 1)]
+            b4 = ord[substr(s, i+3, 1)]
+            if (b1 == 240 && b2 == 159 && b3 == 135 && b4 >= 166 && b4 <= 191) {
+                if (ord[substr(s, i+4, 1)] == 240 && ord[substr(s, i+5, 1)] == 159 && ord[substr(s, i+6, 1)] == 135) {
+                    c2 = ord[substr(s, i+7, 1)]
+                    if (c2 >= 166 && c2 <= 191) {
+                        return substr(az, b4 - 165, 1) substr(az, c2 - 165, 1)
+                    }
+                }
+            }
+        }
+        return ""
+    }
+    function has_token(up, tok) {
+        return ((" " up " ") ~ ("[^A-Z0-9]" tok "[^A-Z0-9]"))
+    }
+    {
+        cc = flag_cc($0)
+        if (cc != "") { print cc; exit }
+
+        low = tolower($0)
+        # UTF-8 Cyrillic is case-sensitive in C locale, so match both cases explicitly
+        if ($0 ~ /Германия|ФРГ|Франкфурт|Берлин|Мюнхен/ || low ~ /germany|deutschland|frankfurt|berlin|munich|dusseldorf|nuremberg/) { print "DE"; exit }
+        if ($0 ~ /Нидерланды|Голландия|Амстердам|Роттердам/ || low ~ /netherlands|holland|amsterdam|rotterdam/) { print "NL"; exit }
+        if ($0 ~ /Россия|Москва|Санкт-Петербург|Новосибирск|Екатеринбург|Казань/ || low ~ /russia|moscow|petersburg|novosibirsk/) { print "RU"; exit }
+        if ($0 ~ /США|Америка|Нью-Йорк|Майами|Лос-Анджелес|Даллас|Чикаго|Сиэтл/ || low ~ /united states|america|new york|los angeles|miami|dallas|chicago|seattle|ashburn|atlanta/) { print "US"; exit }
+        if ($0 ~ /Великобритания|Англия|Британия|Лондон|Манчестер/ || low ~ /united kingdom|britain|england|london|manchester/) { print "GB"; exit }
+        if ($0 ~ /Польша|Варшава|Гданьск|Краков/ || low ~ /poland|polska|warsaw|gdansk|krakow/) { print "PL"; exit }
+        if ($0 ~ /Финляндия|Хельсинки/ || low ~ /finland|suomi|helsinki/) { print "FI"; exit }
+        if ($0 ~ /Франция|Париж|Марсель/ || low ~ /france|paris|marseille|strasbourg/) { print "FR"; exit }
+        if ($0 ~ /Турция|Стамбул|Анкара|Измир/ || low ~ /turkey|turkiye|istanbul|ankara|izmir/) { print "TR"; exit }
+        if ($0 ~ /Казахстан|Алматы|Астана/ || low ~ /kazakhstan|almaty|astana/) { print "KZ"; exit }
+        if ($0 ~ /Швеция|Стокгольм/ || low ~ /sweden|sverige|stockholm/) { print "SE"; exit }
+        if ($0 ~ /Швейцария|Цюрих|Женева/ || low ~ /switzerland|zurich|geneva/) { print "CH"; exit }
+        if ($0 ~ /Норвегия|Осло/ || low ~ /norway|oslo/) { print "NO"; exit }
+        if ($0 ~ /Эстония|Таллин/ || low ~ /estonia|tallinn/) { print "EE"; exit }
+        if ($0 ~ /Латвия|Рига/ || low ~ /latvia|riga/) { print "LV"; exit }
+        if ($0 ~ /Литва|Вильнюс/ || low ~ /lithuania|vilnius/) { print "LT"; exit }
+        if ($0 ~ /Австрия|Вена/ || low ~ /austria|vienna|wien/) { print "AT"; exit }
+        if ($0 ~ /Чехия|Прага/ || low ~ /czech|prague|praha/) { print "CZ"; exit }
+        if ($0 ~ /Италия|Милан|Рим/ || low ~ /italy|italia|milan|rome|palermo/) { print "IT"; exit }
+        if ($0 ~ /Испания|Мадрид|Барселона/ || low ~ /spain|espana|madrid|barcelona/) { print "ES"; exit }
+        if ($0 ~ /ОАЭ|Эмираты|Дубай/ || low ~ /emirates|dubai/) { print "AE"; exit }
+        if ($0 ~ /Сингапур/ || low ~ /singapore/) { print "SG"; exit }
+        if ($0 ~ /Гонконг/ || low ~ /hong kong|hongkong/) { print "HK"; exit }
+        if ($0 ~ /Япония|Токио|Осака/ || low ~ /japan|tokyo|osaka/) { print "JP"; exit }
+        if ($0 ~ /Канада|Торонто|Монреаль|Ванкувер/ || low ~ /canada|toronto|montreal|vancouver/) { print "CA"; exit }
+        if ($0 ~ /Украина|Киев/ || low ~ /ukraine|kyiv|kiev/) { print "UA"; exit }
+        if ($0 ~ /Молдова|Кишин/ || low ~ /moldova|chisinau/) { print "MD"; exit }
+        if ($0 ~ /Болгария|София/ || low ~ /bulgaria|sofia/) { print "BG"; exit }
+        if ($0 ~ /Румыния|Бухарест/ || low ~ /romania|bucharest/) { print "RO"; exit }
+        if ($0 ~ /Венгрия|Будапешт/ || low ~ /hungary|budapest/) { print "HU"; exit }
+        if ($0 ~ /Ирландия|Дублин/ || low ~ /ireland|dublin/) { print "IE"; exit }
+        if ($0 ~ /Португалия|Лиссабон/ || low ~ /portugal|lisbon/) { print "PT"; exit }
+        if ($0 ~ /Израиль|Тель-Авив/ || low ~ /israel|tel aviv/) { print "IL"; exit }
+        if ($0 ~ /Армения|Ереван/ || low ~ /armenia|yerevan/) { print "AM"; exit }
+        if ($0 ~ /Грузия|Тбилиси/ || low ~ /georgia|tbilisi/) { print "GE"; exit }
+        if ($0 ~ /Сербия|Белград/ || low ~ /serbia|belgrade/) { print "RS"; exit }
+        if ($0 ~ /Индия|Мумбаи/ || low ~ /india|mumbai|bangalore/) { print "IN"; exit }
+        if ($0 ~ /Корея|Сеул/ || low ~ /korea|seoul/) { print "KR"; exit }
+        if ($0 ~ /Бразилия|Сан-Паулу/ || low ~ /brazil|sao paulo/) { print "BR"; exit }
+        if ($0 ~ /Австралия|Сидней/ || low ~ /australia|sydney|melbourne/) { print "AU"; exit }
+        if ($0 ~ /Беларусь|Минск/ || low ~ /belarus|minsk/) { print "BY"; exit }
+        if ($0 ~ /Кипр|Никосия/ || low ~ /cyprus|limassol/) { print "CY"; exit }
+        if ($0 ~ /Греция|Афины/ || low ~ /greece|athens/) { print "GR"; exit }
+        if ($0 ~ /Бельгия|Брюссель/ || low ~ /belgium|brussels/) { print "BE"; exit }
+        if ($0 ~ /Дания|Копенгаген/ || low ~ /denmark|copenhagen/) { print "DK"; exit }
+        if ($0 ~ /Словакия|Братислава/ || low ~ /slovakia|bratislava/) { print "SK"; exit }
+        if ($0 ~ /РФ/) { print "RU"; exit }
+
+        up = toupper($0)
+        if (has_token(up, "USA")) { print "US"; exit }
+        if (has_token(up, "UAE")) { print "AE"; exit }
+        if (has_token(up, "UK")) { print "GB"; exit }
+        codes = "DE NL RU US GB PL FI FR TR KZ SE CH NO EE LV LT AT CZ IT ES AE SG HK JP CA UA MD BG RO HU IE PT IL AM GE RS IN KR BR AU BY CY GR BE DK SK"
+        n = split(codes, arr, " ")
+        for (i = 1; i <= n; i++) {
+            if (has_token(up, arr[i])) { print arr[i]; exit }
+        }
+    }'
+}
+
+# Probes exit IP and GeoIP info through an HTTP/SOCKS mixed proxy.
+# Outputs tab-separated: ip<TAB>cc<TAB>country<TAB>city<TAB>isp
+_subscription_geo_probe() {
+    local proxy="$1"
+    local timeout="${2:-7}"
+    local raw out
+
+    raw="$(curl -fsS --connect-timeout 4 --max-time "$timeout" -x "http://$proxy" "https://ipwho.is/" 2> /dev/null || true)"
+    if [ -n "$raw" ]; then
+        out="$(printf '%s' "$raw" | jq -r '
+            if .success == true then
+                [
+                    (.ip // ""),
+                    (.country_code // ""),
+                    (.country // ""),
+                    (.city // ""),
+                    (.connection.isp // .isp // "")
+                ] | map(tostring | gsub("[\t\r\n]"; " ")) | join("\t")
+            else empty end' 2> /dev/null || true)"
+        if [ -n "$out" ]; then
+            printf '%s\n' "$out"
+            return 0
+        fi
+    fi
+
+    raw="$(curl -fsS --connect-timeout 4 --max-time "$timeout" -x "http://$proxy" "http://ip-api.com/json/?fields=status,country,countryCode,city,isp,query" 2> /dev/null || true)"
+    if [ -n "$raw" ]; then
+        out="$(printf '%s' "$raw" | jq -r '
+            if .status == "success" then
+                [
+                    (.query // ""),
+                    (.countryCode // ""),
+                    (.country // ""),
+                    (.city // ""),
+                    (.isp // "")
+                ] | map(tostring | gsub("[\t\r\n]"; " ")) | join("\t")
+            else empty end' 2> /dev/null || true)"
+        if [ -n "$out" ]; then
+            printf '%s\n' "$out"
+            return 0
+        fi
+    fi
+
+    raw="$(curl -fsS --connect-timeout 4 --max-time "$timeout" -x "http://$proxy" "https://api.ipify.org" 2> /dev/null | tr -d ' \t\r\n' | cut -c1-45 || true)"
+    if [ -n "$raw" ]; then
+        printf '%s\t\t\t\t\n' "$raw"
+        return 0
+    fi
+
+    return 1
+}
+
+_subscription_probe_write_json() {
+    local section="$1"
+    local running="$2"
+    local checked="$3"
+    local total="$4"
+    local nodes_ndjson="$5"
+    local err_msg="$6"
+    local out_file tmp_file now
+
+    out_file="$(subscription_nodes_file "$section")"
+    tmp_file="$out_file.tmp"
+    now="$(date +%s 2> /dev/null || echo 0)"
+
+    mkdir -p "$SUBSCRIPTION_CACHE_DIR"
+    chmod 700 "$SUBSCRIPTION_CACHE_DIR"
+
+    jq -s -c \
+        --argjson running "$running" \
+        --argjson checked "$checked" \
+        --argjson total "$total" \
+        --argjson checked_at "$now" \
+        --arg err "$err_msg" \
+        '{
+            exists: true,
+            running: $running,
+            checked: $checked,
+            total: $total,
+            checked_at: $checked_at,
+            error: (if $err != "" then $err else null end),
+            mismatches: ([.[] | select(.match == "mismatch")] | length),
+            shared_ips: (
+                [.[] | select(.ip != "")]
+                | group_by(.ip)
+                | map(select(length > 1) | {ip: .[0].ip, country_code: .[0].country_code, nodes: map(.tag)})
+            ),
+            nodes: .
+        }' "$nodes_ndjson" > "$tmp_file" \
+        && chmod 600 "$tmp_file" && mv "$tmp_file" "$out_file" || rm -f "$tmp_file"
+}
+
+# Probes every cached node of a subscription section for real exit IP, country, and name match.
+# Uses an isolated temporary sing-box instance when possible so live router traffic is unaffected,
+# falling back to the running Clash API + mixed inbound if available.
+subscription_check_nodes() {
+    local section="$1"
+    local cache sing_box_config_path probe_cfg probe_pid probe_api probe_proxy
+    local live_mode=0 orig_selected="" auth_header="" clash_url=""
+    local ndjson total count=0 tab
+    local decoded_file line idx tag name expected_cc res ip cc country city isp match_state
+
+    case "$section" in
+    '' | */* | *..*)
+        echo '{"exists":false,"running":false,"error":"Invalid section"}'
+        return 1
+        ;;
+    esac
+
+    cache="$(subscription_cache_file "$section")"
+    if [ ! -s "$cache" ]; then
+        printf '{"exists":false,"running":false,"error":"Subscription cache is empty"}\n'
+        return 1
+    fi
+
+    config_get sing_box_config_path "settings" "config_path" "/etc/sing-box/config.json"
+    tab="$(printf '\t')"
+    ndjson="$(mktemp)"
+    probe_cfg="$(mktemp)"
+    decoded_file="$(mktemp)"
+    probe_pid=""
+    mkdir -p "$SUBSCRIPTION_CACHE_DIR"
+    chmod 700 "$SUBSCRIPTION_CACHE_DIR"
+    echo $$ > "$(subscription_nodes_file "$section").pid"
+
+    _probe_cleanup() {
+        if [ -n "$probe_pid" ]; then
+            kill "$probe_pid" 2> /dev/null || true
+            wait "$probe_pid" 2> /dev/null || true
+        fi
+        if [ "$live_mode" -eq 1 ] && [ -n "$orig_selected" ] && [ -n "$clash_url" ]; then
+            local p
+            p="$(jq -nc --arg n "$orig_selected" '{name: $n}')"
+            if [ -n "$auth_header" ]; then
+                curl -fs -m 5 -X PUT "$clash_url/proxies/${section}-out" -H "$auth_header" -H 'Content-Type: application/json' -d "$p" > /dev/null 2>&1 || true
+            else
+                curl -fs -m 5 -X PUT "$clash_url/proxies/${section}-out" -H 'Content-Type: application/json' -d "$p" > /dev/null 2>&1 || true
+            fi
+        fi
+        rm -f "$ndjson" "$probe_cfg" "$decoded_file" "$(subscription_nodes_file "$section").pid"
+    }
+    trap '_probe_cleanup' EXIT INT TERM
+
+    # Try Method 1: isolated sing-box on 127.0.0.1:14600 + clash_api 127.0.0.1:14690
+    if [ -s "$sing_box_config_path" ] && command -v sing-box > /dev/null 2>&1; then
+        jq --arg sec "$section" '
+            .outbounds as $all |
+            ($all | map(select(.tag | test("^" + $sec + "-[0-9]+-out$")))) as $sec_nodes |
+            ($sec_nodes | map(.tag)) as $probe_tags |
+            if ($probe_tags | length) == 0 then empty else
+            ([
+                $all[] | select(.type == "direct" or (.tag | test("^" + $sec + "-[0-9]+-out$")))
+            ] + (
+                [ $sec_nodes[] | .detour? // empty ] as $detours |
+                [ $all[] | select(.tag as $t | ($detours | index($t))) ]
+            ) | unique_by(.tag)) as $kept_outbounds |
+            ((.dns.servers // []) | map(select(.type != "fakeip"))) as $dns_servers |
+            {
+                log: { level: "error" },
+                dns: (if ($dns_servers | length) > 0 then {
+                    servers: $dns_servers,
+                    final: ($dns_servers[0].tag // "dns-server"),
+                    strategy: "ipv4_only"
+                } else {} end),
+                inbounds: [{
+                    type: "mixed",
+                    tag: "probe-in",
+                    listen: "127.0.0.1",
+                    listen_port: 14600
+                }],
+                outbounds: ($kept_outbounds + [{
+                    type: "selector",
+                    tag: "probe-out",
+                    outbounds: $probe_tags,
+                    default: $probe_tags[0]
+                }]),
+                route: (
+                    ({
+                        final: "probe-out",
+                        rules: []
+                    })
+                    + (if .route.default_domain_resolver? then {default_domain_resolver: .route.default_domain_resolver} else {} end)
+                    + (if .route.auto_detect_interface? != null then {auto_detect_interface: .route.auto_detect_interface} else {} end)
+                    + (if .route.default_interface? then {default_interface: .route.default_interface} else {} end)
+                ),
+                experimental: {
+                    clash_api: {
+                        external_controller: "127.0.0.1:14690"
+                    }
+                }
+            }
+            end
+        ' "$sing_box_config_path" > "$probe_cfg" 2> /dev/null || : > "$probe_cfg"
+
+        if [ -s "$probe_cfg" ] && sing-box check -c "$probe_cfg" > /dev/null 2>&1; then
+            sing-box run -c "$probe_cfg" > /dev/null 2>&1 &
+            probe_pid=$!
+            local wait_i=0
+            while [ "$wait_i" -lt 20 ]; do
+                if curl -fs -m 1 "http://127.0.0.1:14690/version" > /dev/null 2>&1; then
+                    probe_api="http://127.0.0.1:14690"
+                    probe_proxy="127.0.0.1:14600"
+                    break
+                fi
+                sleep 1
+                wait_i=$((wait_i + 1))
+            done
+            if [ -z "$probe_api" ]; then
+                kill "$probe_pid" 2> /dev/null || true
+                wait "$probe_pid" 2> /dev/null || true
+                probe_pid=""
+            fi
+        fi
+    fi
+
+    # Fallback Method 2: live Clash API + local mixed inbound for this section
+    if [ -z "$probe_api" ]; then
+        local mixed_en mixed_port dl_via dl_sec listen_addr enable_yacd secret_key
+        config_get_bool mixed_en "$section" "mixed_proxy_enabled" 0
+        config_get mixed_port "$section" "mixed_proxy_port"
+        config_get_bool dl_via "settings" "download_lists_via_proxy" 0
+        config_get dl_sec "settings" "download_lists_via_proxy_section"
+        listen_addr="$(get_service_listen_address 2> /dev/null || echo "127.0.0.1")"
+
+        if [ "$mixed_en" -eq 1 ] && [ -n "$mixed_port" ]; then
+            probe_proxy="$listen_addr:$mixed_port"
+        elif [ "$dl_via" -eq 1 ] && [ "$dl_sec" = "$section" ]; then
+            probe_proxy="${SB_SERVICE_MIXED_INBOUND_ADDRESS:-127.0.0.1}:${SB_SERVICE_MIXED_INBOUND_PORT:-4534}"
+        fi
+
+        if [ -n "$probe_proxy" ]; then
+            config_get_bool enable_yacd "settings" "enable_yacd" 0
+            config_get secret_key "settings" "yacd_secret_key"
+            [ "$enable_yacd" -eq 1 ] && [ -n "$secret_key" ] && auth_header="Authorization: Bearer $secret_key"
+            clash_url="http://${listen_addr}:${SB_CLASH_API_CONTROLLER_PORT:-9090}"
+            if [ -n "$auth_header" ]; then
+                orig_selected="$(curl -fs -m 3 -H "$auth_header" "$clash_url/proxies/${section}-out" 2> /dev/null | jq -r '.now // empty' || true)"
+            else
+                orig_selected="$(curl -fs -m 3 "$clash_url/proxies/${section}-out" 2> /dev/null | jq -r '.now // empty' || true)"
+            fi
+            if [ -n "$orig_selected" ]; then
+                live_mode=1
+                probe_api="$clash_url"
+            fi
+        fi
+    fi
+
+    if [ -z "$probe_api" ] || [ -z "$probe_proxy" ]; then
+        _subscription_probe_write_json "$section" "false" "0" "0" "$ndjson" "Cannot start probe: ensure Podkop is running (or enable Mixed Proxy)"
+        cat "$(subscription_nodes_file "$section")"
+        _probe_cleanup
+        trap - EXIT INT TERM
+        return 1
+    fi
+
+    # Pre-decode all link fragments in a single awk pass
+    awk '
+    BEGIN { hex = "0123456789abcdef" }
+    function decode_frag(s,    n, i, c, hi, lo, code, out) {
+        n = length(s); out = ""
+        for (i = 1; i <= n; i++) {
+            c = substr(s, i, 1)
+            if (c == "%" && i + 2 <= n) {
+                hi = index(hex, tolower(substr(s, i + 1, 1))) - 1
+                lo = index(hex, tolower(substr(s, i + 2, 1))) - 1
+                if (hi >= 0 && lo >= 0) {
+                    code = hi * 16 + lo
+                    if (code == 9 || code == 10 || code == 13) out = out " "
+                    else if (code > 0) out = out sprintf("%c", code)
+                    i += 2; continue
+                }
+            }
+            out = out c
+        }
+        return out
+    }
+    {
+        hpos = index($0, "#")
+        frag = (hpos > 0) ? substr($0, hpos + 1) : ""
+        print NR "\t" decode_frag(frag)
+    }' "$cache" > "$decoded_file"
+
+    total="$(wc -l < "$decoded_file" | tr -d ' ')"
+    _subscription_probe_write_json "$section" "true" "0" "$total" "$ndjson" ""
+
+    local sel_name="probe-out"
+    [ "$live_mode" -eq 1 ] && sel_name="${section}-out"
+
+    while IFS="$tab" read -r idx name; do
+        tag="${section}-${idx}-out"
+        expected_cc="$(_subscription_expected_country "$name")"
+
+        local payload
+        payload="$(jq -nc --arg n "$tag" '{name: $n}')"
+        if [ "$live_mode" -eq 1 ] && [ -n "$auth_header" ]; then
+            curl -fs -m 3 -X PUT "$probe_api/proxies/$sel_name" -H "$auth_header" -H 'Content-Type: application/json' -d "$payload" > /dev/null 2>&1 || true
+        else
+            curl -fs -m 3 -X PUT "$probe_api/proxies/$sel_name" -H 'Content-Type: application/json' -d "$payload" > /dev/null 2>&1 || true
+        fi
+
+        ip=""; cc=""; country=""; city=""; isp=""
+        if res="$(_subscription_geo_probe "$probe_proxy" 7)"; then
+            IFS="$tab" read -r ip cc country city isp << EOF
+$res
+EOF
+        fi
+
+        if [ -z "$ip" ]; then
+            match_state="error"
+        elif [ -z "$expected_cc" ] || [ -z "$cc" ]; then
+            match_state="unknown"
+        elif [ "$expected_cc" = "$cc" ]; then
+            match_state="match"
+        else
+            match_state="mismatch"
+        fi
+
+        jq -nc \
+            --arg tag "$tag" \
+            --arg name "${name:-$tag}" \
+            --arg expected_cc "$expected_cc" \
+            --arg ip "$ip" \
+            --arg cc "$cc" \
+            --arg country "$country" \
+            --arg city "$city" \
+            --arg isp "$isp" \
+            --arg match "$match_state" \
+            '{tag:$tag,name:$name,expected_cc:$expected_cc,ip:$ip,country_code:$cc,country:$country,city:$city,isp:$isp,match:$match}' >> "$ndjson"
+
+        count=$((count + 1))
+        _subscription_probe_write_json "$section" "true" "$count" "$total" "$ndjson" ""
+    done < "$decoded_file"
+
+    _subscription_probe_write_json "$section" "false" "$count" "$total" "$ndjson" ""
+    cat "$(subscription_nodes_file "$section")"
+
+    _probe_cleanup
+    trap - EXIT INT TERM
+    return 0
+}
+
+# Launches subscription_check_nodes in the background for LuCI (avoids HTTP timeouts)
+subscription_start_node_check() {
+    local section="$1"
+    local pid_file existing_pid cache
+
+    case "$section" in
+    '' | */* | *..*)
+        echo '{"started":false,"error":"Invalid section"}'
+        return 1
+        ;;
+    esac
+
+    cache="$(subscription_cache_file "$section")"
+    if [ ! -s "$cache" ]; then
+        echo '{"started":false,"error":"Subscription cache is empty"}'
+        return 1
+    fi
+
+    mkdir -p "$SUBSCRIPTION_CACHE_DIR"
+    chmod 700 "$SUBSCRIPTION_CACHE_DIR"
+    pid_file="$(subscription_nodes_file "$section").pid"
+
+    if [ -s "$pid_file" ]; then
+        existing_pid="$(cat "$pid_file" 2> /dev/null || true)"
+        if [ -n "$existing_pid" ] && kill -0 "$existing_pid" 2> /dev/null; then
+            echo '{"started":false,"already_running":true}'
+            return 0
+        fi
+    fi
+
+    /usr/bin/podkop check_subscription_nodes "$section" < /dev/null > /dev/null 2>&1 &
+    echo $! > "$pid_file"
+    echo '{"started":true}'
+}
+
+# Prints the latest node GeoIP/IP check JSON for LuCI
+subscription_get_node_check_json() {
+    local section="$1"
+    local out_file pid_file existing_pid
+
+    case "$section" in
+    '' | */* | *..*)
+        echo '{"exists":false,"running":false}'
+        return 0
+        ;;
+    esac
+
+    out_file="$(subscription_nodes_file "$section")"
+    pid_file="$out_file.pid"
+
+    if [ -s "$out_file" ]; then
+        if grep -q '"running":true' "$out_file" 2> /dev/null; then
+            existing_pid="$(cat "$pid_file" 2> /dev/null || true)"
+            if [ -z "$existing_pid" ] || ! kill -0 "$existing_pid" 2> /dev/null; then
+                jq -c '.running = false | .error = (.error // "Check process stopped unexpectedly")' "$out_file" 2> /dev/null || cat "$out_file"
+                return 0
+            fi
+        fi
+        cat "$out_file"
+    else
+        echo '{"exists":false,"running":false}'
+    fi
 }

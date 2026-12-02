@@ -638,6 +638,8 @@ var Podkop;
     AvailableMethods2["GET_SUBSCRIPTION_LINKS"] = "get_subscription_links";
     AvailableMethods2["GET_SUBSCRIPTION_INFO"] = "get_subscription_info";
     AvailableMethods2["GET_SUBSCRIPTION_HWID"] = "get_subscription_hwid";
+    AvailableMethods2["START_SUBSCRIPTION_NODE_CHECK"] = "start_subscription_node_check";
+    AvailableMethods2["GET_SUBSCRIPTION_NODE_CHECK"] = "get_subscription_node_check";
   })(AvailableMethods = Podkop2.AvailableMethods || (Podkop2.AvailableMethods = {}));
   let AvailableClashAPIMethods;
   ((AvailableClashAPIMethods2) => {
@@ -720,7 +722,13 @@ var PodkopShellMethods = {
   getSubscriptionInfo: async (section) => callBaseMethod(Podkop.AvailableMethods.GET_SUBSCRIPTION_INFO, [
     section
   ]),
-  getSubscriptionHwid: async () => callBaseMethod(Podkop.AvailableMethods.GET_SUBSCRIPTION_HWID)
+  getSubscriptionHwid: async () => callBaseMethod(Podkop.AvailableMethods.GET_SUBSCRIPTION_HWID),
+  startSubscriptionNodeCheck: async (section) => callBaseMethod(Podkop.AvailableMethods.START_SUBSCRIPTION_NODE_CHECK, [
+    section
+  ]),
+  getSubscriptionNodeCheck: async (section) => callBaseMethod(Podkop.AvailableMethods.GET_SUBSCRIPTION_NODE_CHECK, [
+    section
+  ])
 };
 
 // src/podkop/methods/custom/getDashboardSections.ts
@@ -741,16 +749,19 @@ async function getDashboardSections() {
   );
   const subscriptionLinks = {};
   const subscriptionInfos = {};
+  const subscriptionNodeChecks = {};
   await Promise.all(
     configSections.filter(
       (section) => section.connection_type === "proxy" && section.proxy_config_type === "subscription"
     ).map(async (section) => {
-      const [linksResp, infoResp] = await Promise.all([
+      const [linksResp, infoResp, checkResp] = await Promise.all([
         PodkopShellMethods.getSubscriptionLinks(section[".name"]),
-        PodkopShellMethods.getSubscriptionInfo(section[".name"])
+        PodkopShellMethods.getSubscriptionInfo(section[".name"]),
+        PodkopShellMethods.getSubscriptionNodeCheck(section[".name"])
       ]);
       subscriptionLinks[section[".name"]] = linksResp.success && Array.isArray(linksResp.data) ? linksResp.data : [];
       subscriptionInfos[section[".name"]] = infoResp.success && infoResp.data && typeof infoResp.data === "object" ? infoResp.data : null;
+      subscriptionNodeChecks[section[".name"]] = checkResp.success && checkResp.data && typeof checkResp.data === "object" ? checkResp.data : null;
     })
   );
   const data = configSections.filter(
@@ -845,37 +856,68 @@ async function getDashboardSections() {
           }
           return [...proxyLinks, ...fallbackLinks][fallbackIndex];
         };
+        const geoMap = {};
+        if (section.proxy_config_type === "subscription") {
+          const chk = subscriptionNodeChecks[section[".name"]];
+          if (chk && Array.isArray(chk.nodes)) {
+            chk.nodes.forEach((n) => {
+              if (n && n.tag) geoMap[n.tag] = n;
+            });
+          }
+        }
         const outbounds = (outbound?.value?.all ?? []).map((code) => proxies.find((item) => item.code === code)).map((item, index) => ({
           code: item?.code || "",
           displayName: getProxyUrlName(resolveLinkByCode(item?.code, index)) || item?.value?.name || "",
           latency: item?.value?.history?.[0]?.delay || 0,
           type: item?.value?.type || "",
+          geo: item?.code ? geoMap[item.code] || null : null,
           selected: selector?.value?.now === item?.code
         }));
         let subtitle = "";
+        let subtitleWarn = "";
         if (section.proxy_config_type === "subscription") {
           const info = subscriptionInfos[section[".name"]];
-          if (info && info.exists && info.has_userinfo) {
-            const parts = [];
-            const used = (Number(info.upload) || 0) + (Number(info.download) || 0);
-            const total = Number(info.total) || 0;
-            if (total > 0) {
-              parts.push(`${prettyBytes(used)} / ${prettyBytes(total)}`);
-            } else if (used > 0) {
-              parts.push(prettyBytes(used));
+          const parts = [];
+          if (info && info.exists) {
+            if (Number(info.node_count) > 0) {
+              parts.push(_("%d nodes").format(Number(info.node_count)));
             }
-            if (Number(info.expire) > 0) {
-              const d = new Date(Number(info.expire) * 1e3);
-              parts.push(_("expires %s").format(d.toLocaleDateString()));
+            if (info.has_userinfo) {
+              const used = (Number(info.upload) || 0) + (Number(info.download) || 0);
+              const total = Number(info.total) || 0;
+              if (total > 0) {
+                parts.push(`${prettyBytes(used)} / ${prettyBytes(total)}`);
+              } else if (used > 0) {
+                parts.push(prettyBytes(used));
+              }
+              let exp = Number(info.expire) || 0;
+              if (exp > 1e12) exp = Math.floor(exp / 1e3);
+              if (exp > 0) {
+                const expMs = exp * 1e3;
+                const daysLeft = Math.ceil((expMs - Date.now()) / 864e5);
+                const dateStr = new Date(expMs).toLocaleDateString();
+                if (daysLeft < 0) {
+                  parts.push(_("expired %s").format(dateStr));
+                  subtitleWarn = "expired";
+                } else {
+                  parts.push(_("expires %s (%d d)").format(dateStr, daysLeft));
+                  if (daysLeft <= 5) subtitleWarn = "soon";
+                }
+              }
             }
-            subtitle = parts.join(" • ");
           }
+          const chk = subscriptionNodeChecks[section[".name"]];
+          if (chk && chk.exists && !chk.running && Number(chk.mismatches) > 0) {
+            parts.push(_("%d geo mismatches").format(Number(chk.mismatches)));
+          }
+          subtitle = parts.join(" • ");
         }
         return {
           withTagSelect: true,
           code: selector?.code || section[".name"],
           displayName: section[".name"],
           subtitle,
+          subtitleWarn,
           outbounds: [
             {
               code: outbound?.code || "",
@@ -1851,10 +1893,38 @@ function renderDefaultState({
       }
       return "pdk_dashboard-page__outbound-grid__item__latency--red";
     }
+    const geo = outbound.geo;
+    let geoBadge = null;
+    if (geo) {
+      let geoText = "";
+      let geoColor = "opacity: 0.75;";
+      if (geo.match === "error" || !geo.ip) {
+        geoText = "ERR";
+        geoColor = "color: #d9534f;";
+      } else if (geo.match === "match") {
+        geoText = `${geo.country_code} ✓`;
+        geoColor = "color: #2e9e5b;";
+      } else if (geo.match === "mismatch") {
+        geoText = `${geo.country_code || "?"} ≠ ${geo.expected_cc}`;
+        geoColor = "color: #e67e22; font-weight: 600;";
+      } else {
+        geoText = geo.country_code || geo.ip;
+      }
+      const geoTitle = [geo.ip, geo.country, geo.city, geo.isp].filter(Boolean).join(" • ");
+      geoBadge = E(
+        "span",
+        {
+          style: `margin-left: 6px; font-size: 0.9em; ${geoColor}`,
+          title: geoTitle
+        },
+        geoText
+      );
+    }
     return E(
       "div",
       {
         class: `pdk_dashboard-page__outbound-grid__item ${outbound.selected ? "pdk_dashboard-page__outbound-grid__item--active" : ""} ${section.withTagSelect ? "pdk_dashboard-page__outbound-grid__item--selectable" : ""}`,
+        title: geo ? [geo.ip, geo.country, geo.city, geo.isp].filter(Boolean).join(" • ") : "",
         click: () => section.withTagSelect && onChooseOutbound(section.code, outbound.code)
       },
       [
@@ -1863,7 +1933,7 @@ function renderDefaultState({
           E(
             "div",
             { class: "pdk_dashboard-page__outbound-grid__item__type" },
-            outbound.type
+            geoBadge ? [outbound.type, geoBadge] : outbound.type
           ),
           E(
             "div",
@@ -1874,6 +1944,7 @@ function renderDefaultState({
       ]
     );
   }
+  const subColor = section.subtitleWarn === "expired" ? "color: #d9534f;" : section.subtitleWarn === "soon" ? "color: #e67e22;" : "opacity: 0.8;";
   return E("div", { class: "pdk_dashboard-page__outbound-section" }, [
     // Title with test latency
     E("div", { class: "pdk_dashboard-page__outbound-section__title-section" }, [
@@ -1884,7 +1955,7 @@ function renderDefaultState({
         },
         section.subtitle ? [
           section.displayName,
-          E("span", { style: "font-weight: normal; font-size: 0.85em; opacity: 0.75; margin-left: 8px;" }, section.subtitle)
+          E("span", { style: `font-weight: normal; font-size: 0.82em; margin-left: 10px; ${subColor}` }, section.subtitle)
         ] : section.displayName
       ),
       latencyFetching ? E("div", { class: "skeleton", style: "width: 99px; height: 28px" }) : E(

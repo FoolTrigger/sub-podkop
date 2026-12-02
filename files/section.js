@@ -49,11 +49,97 @@ function formatSubscriptionStatus(info) {
     } else if (used > 0) {
       parts.push(formatBytesShort(used));
     }
-    if (Number(info.expire) > 0) {
-      parts.push(_("expires %s").format(new Date(Number(info.expire) * 1000).toLocaleDateString()));
+    let exp = Number(info.expire) || 0;
+    if (exp > 1e12) exp = Math.floor(exp / 1000);
+    if (exp > 0) {
+      const expMs = exp * 1000;
+      const daysLeft = Math.ceil((expMs - Date.now()) / 86400000);
+      const dateStr = new Date(expMs).toLocaleDateString();
+      if (daysLeft < 0) {
+        parts.push(_("expired %s").format(dateStr));
+      } else {
+        parts.push(_("expires %s (%d d)").format(dateStr, daysLeft));
+      }
+    } else {
+      parts.push(_("no expiration date"));
     }
+  } else {
+    parts.push(_("provider did not send traffic/expiration headers"));
   }
   return parts.join(" • ") || "-";
+}
+
+function buildNodesReportContent(data) {
+  if (!data || (!data.exists && !data.running)) {
+    return [E("span", { style: "opacity: 0.75;" }, _("Not checked yet. Click the button above to probe real exit IPs and countries"))];
+  }
+  const items = [];
+  if (data.running) {
+    items.push(
+      E("div", { style: "margin-bottom: 6px; font-weight: 600;" },
+        _("Checking nodes: %d of %d...").format(Number(data.checked) || 0, Number(data.total) || 0)
+      )
+    );
+  } else if (data.error) {
+    items.push(E("div", { style: "color: #d9534f; margin-bottom: 6px;" }, String(data.error)));
+  } else {
+    const sumParts = [];
+    if (Number(data.checked_at) > 0) {
+      sumParts.push(_("Checked %s").format(new Date(Number(data.checked_at) * 1000).toLocaleString()));
+    }
+    const mm = Number(data.mismatches) || 0;
+    sumParts.push(mm > 0 ? _("%d country mismatches").format(mm) : _("all recognized countries match"));
+    const shared = Array.isArray(data.shared_ips) ? data.shared_ips : [];
+    if (shared.length > 0) {
+      sumParts.push(_("%d shared exit IPs").format(shared.length));
+    }
+    items.push(E("div", { style: `margin-bottom: 6px; font-weight: 600; ${mm > 0 ? "color: #e67e22;" : "color: #2e9e5b;"}` }, sumParts.join(" • ")));
+  }
+
+  const nodes = Array.isArray(data.nodes) ? data.nodes : [];
+  if (nodes.length > 0) {
+    const rows = nodes.map((n) => {
+      let matchText = "-";
+      let matchStyle = "opacity: 0.7;";
+      if (n.match === "match") {
+        matchText = `✓ ${n.country_code}`;
+        matchStyle = "color: #2e9e5b; font-weight: 600;";
+      } else if (n.match === "mismatch") {
+        matchText = `⚠ ${n.expected_cc} → ${n.country_code}`;
+        matchStyle = "color: #e67e22; font-weight: 600;";
+      } else if (n.match === "error") {
+        matchText = _("No answer");
+        matchStyle = "color: #d9534f;";
+      } else if (n.country_code) {
+        matchText = n.country_code;
+      }
+      const loc = [n.country_code, n.country, n.city, n.isp].filter(Boolean).join(" • ");
+      return E("tr", { class: "tr" }, [
+        E("td", { class: "td", style: "padding: 4px 8px;" }, n.name || n.tag || "-"),
+        E("td", { class: "td", style: "padding: 4px 8px; font-family: monospace;" }, n.ip || "-"),
+        E("td", { class: "td", style: "padding: 4px 8px;" }, loc || "-"),
+        E("td", { class: "td", style: `padding: 4px 8px; ${matchStyle}` }, matchText),
+      ]);
+    });
+    items.push(
+      E("div", { style: "max-height: 260px; overflow-y: auto; border: 1px solid rgba(128,128,128,0.25); border-radius: 4px;" }, [
+        E("table", { class: "table", style: "width: 100%; margin: 0; font-size: 0.9em;" }, [
+          E("tr", { class: "tr table-titles" }, [
+            E("th", { class: "th", style: "padding: 4px 8px;" }, _("Node")),
+            E("th", { class: "th", style: "padding: 4px 8px;" }, _("Exit IP")),
+            E("th", { class: "th", style: "padding: 4px 8px;" }, _("Country / City / ISP")),
+            E("th", { class: "th", style: "padding: 4px 8px;" }, _("Country Match")),
+          ]),
+          ...rows,
+        ]),
+      ])
+    );
+  }
+  return items;
+}
+
+function renderNodesReport(section_id, data) {
+  return E("div", { id: `pdk-sub-nodes-${section_id}` }, buildNodesReportContent(data));
 }
 
 function createSectionContent(section, singBoxFeatures = []) {
@@ -478,6 +564,73 @@ function createSectionContent(section, singBoxFeatures = []) {
       .finally(() => {
         if (btn) btn.disabled = false;
       });
+  };
+
+  o = section.option(
+    form.Button,
+    "_subscription_check_nodes",
+    _("Check Node IPs & Countries"),
+    _("Probes each node to verify its real exit IP, country, and whether it matches the node name")
+  );
+  o.depends("proxy_config_type", "subscription");
+  o.inputtitle = _("Check Node IPs & Countries");
+  o.inputstyle = "action";
+  o.onclick = function (ev, section_id) {
+    const btn = ev.currentTarget || ev.target;
+    if (btn) btn.disabled = true;
+
+    const pollProgress = () => {
+      fs.exec("/usr/bin/podkop", ["get_subscription_node_check", section_id])
+        .then((res) => {
+          const data = JSON.parse(res.stdout || "{}");
+          const box = document.getElementById(`pdk-sub-nodes-${section_id}`);
+          if (box) {
+            box.replaceChildren(...buildNodesReportContent(data));
+          }
+          if (data.running) {
+            setTimeout(pollProgress, 1500);
+          } else {
+            if (btn) btn.disabled = false;
+            if (data.error) {
+              ui.addNotification(null, E("p", {}, String(data.error)), "error");
+            } else if (data.exists) {
+              ui.addNotification(null, E("p", {}, _("Node IP & country check completed")), "info");
+            }
+          }
+        })
+        .catch(() => {
+          if (btn) btn.disabled = false;
+        });
+    };
+
+    return fs
+      .exec("/usr/bin/podkop", ["start_subscription_node_check", section_id])
+      .then((res) => {
+        const resp = JSON.parse(res.stdout || "{}");
+        if (res.code !== 0 || resp.error) {
+          ui.addNotification(null, E("p", {}, resp.error || _("Failed to start node check")), "error");
+          if (btn) btn.disabled = false;
+          return;
+        }
+        setTimeout(pollProgress, 600);
+      })
+      .catch((err) => {
+        ui.addNotification(null, E("p", {}, String(err || _("Failed to start node check"))), "error");
+        if (btn) btn.disabled = false;
+      });
+  };
+
+  o = section.option(
+    form.DummyValue,
+    "_subscription_nodes_report",
+    _("Node Check Results")
+  );
+  o.depends("proxy_config_type", "subscription");
+  o.load = function (section_id) {
+    return fs
+      .exec("/usr/bin/podkop", ["get_subscription_node_check", section_id])
+      .then((res) => renderNodesReport(section_id, JSON.parse(res.stdout || "{}")))
+      .catch(() => renderNodesReport(section_id, null));
   };
 
   if (singBoxFeatures.includes("urltest.fallbacks")) {
