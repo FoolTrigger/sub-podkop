@@ -5,10 +5,15 @@
 #   3. installs the podkop-engine sing-box core (REALITY compatible with modern Xray servers).
 #
 # Usage:
-#   sh install.sh               install base Podkop 0.7.24 (if needed), add-on, and core
+#   sh install.sh               interactive menu (or default install/update if non-interactive)
+#   sh install.sh --clean       clean reinstall: full removal + fresh install (asks about keeping config)
+#   sh install.sh --purge       full removal of Podkop + add-on (asks about keeping config)
+#   sh install.sh --keep-config with --clean or --purge: keep /etc/config/podkop and filled fields
+#   sh install.sh --purge-config with --clean or --purge: delete /etc/config/podkop too
 #   sh install.sh --no-core     add-on only (keep the current sing-box)
 #   sh install.sh --core-only   core only
 #   sh install.sh --uninstall   restore the files from the oldest (original) backup
+#   sh install.sh -y | --yes    non-interactive mode (accept defaults)
 #
 # Variables: PE_VERSION (core version), PE_FLAVOR (podkop-engine | podkop-engine-full),
 #            PE_ALLOW_UNVERIFIED=1 (default: 0; install a core whose SHA256 is unknown, after checking it yourself)
@@ -34,6 +39,7 @@ VIEW="$ROOT/www/luci-static/resources/view/podkop"
 I18N="$ROOT/usr/lib/lua/luci/i18n"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 BACKUP="$ROOT/root/rtr-subs-backup-$STAMP"
+CFG_BACKUP="$ROOT/root/podkop-config-backup-$STAMP"
 WORK="${TMPDIR:-/tmp}/rtr-subs.$$"
 
 
@@ -46,12 +52,38 @@ trap cleanup EXIT
 DO_ADDON=1
 DO_CORE=1
 DO_UNINSTALL=0
+DO_CLEAN=0
+DO_PURGE=0
+KEEP_CONFIG=""
+NON_INTERACTIVE=0
+HAS_MODE_ARG=0
+
 for arg in "$@"; do
     case "$arg" in
-    --no-core) DO_CORE=0 ;;
-    --core-only) DO_ADDON=0 ;;
-    --uninstall) DO_UNINSTALL=1 ;;
-    -h | --help) sed -n '2,17p' "$0"; exit 0 ;;
+    --no-core)
+        DO_CORE=0
+        HAS_MODE_ARG=1
+        ;;
+    --core-only)
+        DO_ADDON=0
+        HAS_MODE_ARG=1
+        ;;
+    --uninstall)
+        DO_UNINSTALL=1
+        HAS_MODE_ARG=1
+        ;;
+    --clean)
+        DO_CLEAN=1
+        HAS_MODE_ARG=1
+        ;;
+    --purge)
+        DO_PURGE=1
+        HAS_MODE_ARG=1
+        ;;
+    --keep-config) KEEP_CONFIG=1 ;;
+    --purge-config) KEEP_CONFIG=0 ;;
+    -y | --yes) NON_INTERACTIVE=1 ;;
+    -h | --help) sed -n '2,20p' "$0"; exit 0 ;;
     *) die "неизвестный параметр: $arg" ;;
     esac
 done
@@ -60,6 +92,76 @@ mkdir -p "$WORK"
 
 [ "$(id -u)" = "0" ] || die "нужны права root"
 command -v wget > /dev/null 2>&1 || die "не найден wget"
+
+# Reads a line from /dev/tty (works even with "wget -O - ... | sh") or stdin
+prompt_read() {
+    local var_name="$1"
+    local prompt_text="$2"
+    local val=""
+
+    printf '%s' "$prompt_text"
+    if [ -t 0 ]; then
+        IFS= read -r val || true
+    elif [ -r /dev/tty ]; then
+        IFS= read -r val < /dev/tty || true
+    fi
+    eval "$var_name=\"\$val\""
+}
+
+can_prompt() {
+    [ "$NON_INTERACTIVE" -eq 0 ] && { [ -t 0 ] || [ -r /dev/tty ]; }
+}
+
+ask_keep_config() {
+    local default_ans="$1"
+    local reply
+
+    [ -n "$KEEP_CONFIG" ] && return 0
+
+    if ! can_prompt; then
+        if [ "$default_ans" = "y" ]; then KEEP_CONFIG=1; else KEEP_CONFIG=0; fi
+        return 0
+    fi
+
+    if [ "$default_ans" = "y" ]; then
+        prompt_read reply "Сохранить пользовательские настройки и все заполненные поля (/etc/config/podkop)? [Y/n]: "
+        case "$reply" in
+        [nN] | [nN][oO] | [нН] | [нН][еЕ][тТ]) KEEP_CONFIG=0 ;;
+        *) KEEP_CONFIG=1 ;;
+        esac
+    else
+        prompt_read reply "Сохранить пользовательские настройки (/etc/config/podkop) на случай повторной установки? [y/N]: "
+        case "$reply" in
+        [yY] | [yY][eE][sS] | [дД] | [дД][аА]) KEEP_CONFIG=1 ;;
+        *) KEEP_CONFIG=0 ;;
+        esac
+    fi
+}
+
+# Interactive startup menu when launched without mode flags
+if [ "$HAS_MODE_ARG" -eq 0 ] && can_prompt; then
+    say "============================================================"
+    say "  rtr-subs $ADDON_VERSION — установщик для Podkop $PODKOP_TAG"
+    say "============================================================"
+    say "  1) Установить / обновить дополнение и ядро (настройки сохраняются)"
+    say "  2) Чистая установка (полное удаление Podkop и установка с нуля)"
+    say "  3) Полное удаление Podkop и дополнения с роутера"
+    say "  4) Откатить только дополнение (оставить базовый Podkop $PODKOP_TAG)"
+    say "  0) Выход"
+    say ""
+    prompt_read choice "Выберите действие [1]: "
+    case "${choice:-1}" in
+    1) ;;
+    2) DO_CLEAN=1 ;;
+    3) DO_PURGE=1 ;;
+    4) DO_UNINSTALL=1 ;;
+    0 | q | Q)
+        say "Отменено."
+        exit 0
+        ;;
+    *) die "неверный выбор: $choice" ;;
+    esac
+fi
 
 if [ "$DO_UNINSTALL" = "1" ]; then
     last=""
@@ -97,6 +199,110 @@ if [ "$DO_UNINSTALL" = "1" ]; then
     exit 0
 fi
 
+save_user_config() {
+    [ "$KEEP_CONFIG" = "1" ] || return 0
+    if [ ! -f "$ROOT/etc/config/podkop" ] && [ ! -d "$ROOT/etc/podkop/subscriptions" ]; then
+        warn "Пользовательский конфиг /etc/config/podkop не найден — нечего сохранять"
+        return 0
+    fi
+    mkdir -p "$CFG_BACKUP"
+    if [ -f "$ROOT/etc/config/podkop" ]; then
+        cp -p "$ROOT/etc/config/podkop" "$CFG_BACKUP/podkop.uci"
+        say "Настройки сохранены в $CFG_BACKUP/podkop.uci"
+    fi
+    if [ -d "$ROOT/etc/podkop/subscriptions" ]; then
+        cp -r "$ROOT/etc/podkop/subscriptions" "$CFG_BACKUP/subscriptions"
+        say "Кэш подписок сохранён в $CFG_BACKUP/subscriptions"
+    fi
+}
+
+restore_user_config() {
+    [ "$KEEP_CONFIG" = "1" ] || return 0
+    [ -d "$CFG_BACKUP" ] || return 0
+    if [ -f "$CFG_BACKUP/podkop.uci" ]; then
+        mkdir -p "$ROOT/etc/config"
+        cp -p "$CFG_BACKUP/podkop.uci" "$ROOT/etc/config/podkop"
+        rm -f "$ROOT/etc/config/podkop-opkg" "$ROOT/etc/config/podkop.apk-new"
+        say "Восстановлены настройки пользователя (/etc/config/podkop)"
+    fi
+    if [ -d "$CFG_BACKUP/subscriptions" ]; then
+        mkdir -p "$ROOT/etc/podkop"
+        rm -rf "$ROOT/etc/podkop/subscriptions"
+        cp -r "$CFG_BACKUP/subscriptions" "$ROOT/etc/podkop/subscriptions"
+        chmod 700 "$ROOT/etc/podkop/subscriptions" 2> /dev/null || true
+        say "Восстановлен кэш подписок (/etc/podkop/subscriptions)"
+    fi
+    rm -rf "$CFG_BACKUP"
+}
+
+purge_podkop_all() {
+    say "Выполняю полное удаление Podkop, ядра и остаточных файлов..."
+
+    if [ -x "$ROOT/etc/init.d/podkop" ]; then
+        "$ROOT/etc/init.d/podkop" stop > /dev/null 2>&1 || true
+        "$ROOT/etc/init.d/podkop" disable > /dev/null 2>&1 || true
+    fi
+    if [ -x "$ROOT/etc/init.d/podkop-engine" ]; then
+        "$ROOT/etc/init.d/podkop-engine" stop > /dev/null 2>&1 || true
+        "$ROOT/etc/init.d/podkop-engine" disable > /dev/null 2>&1 || true
+    fi
+    if [ -x "$ROOT/etc/init.d/sing-box" ]; then
+        "$ROOT/etc/init.d/sing-box" stop > /dev/null 2>&1 || true
+        "$ROOT/etc/init.d/sing-box" disable > /dev/null 2>&1 || true
+    fi
+
+    if [ -f "$ROOT/var/run/podkop_list_update.pid" ]; then
+        kill "$(cat "$ROOT/var/run/podkop_list_update.pid" 2> /dev/null || true)" 2> /dev/null || true
+        rm -f "$ROOT/var/run/podkop_list_update.pid"
+    fi
+    if command -v killall > /dev/null 2>&1; then
+        killall sing-box 2> /dev/null || true
+    fi
+
+    if [ -z "$ROOT" ] && command -v nft > /dev/null 2>&1; then
+        nft delete table inet PodkopTable > /dev/null 2>&1 || true
+    fi
+    if [ -z "$ROOT" ] && command -v ip > /dev/null 2>&1; then
+        while ip rule list 2> /dev/null | grep -q "podkop"; do
+            ip rule del lookup podkop > /dev/null 2>&1 || break
+        done
+        ip route flush table podkop > /dev/null 2>&1 || true
+    fi
+
+    if [ -f "$ROOT/etc/crontabs/root" ]; then
+        sed -i '/\/usr\/bin\/podkop list_update/d; /\/usr\/bin\/podkop subscription_update/d' "$ROOT/etc/crontabs/root" 2> /dev/null || true
+        [ -x "$ROOT/etc/init.d/cron" ] && "$ROOT/etc/init.d/cron" restart > /dev/null 2>&1 || true
+    fi
+
+    if command -v apk > /dev/null 2>&1; then
+        for pkg in luci-i18n-podkop-ru luci-app-podkop podkop podkop-engine-full podkop-engine sing-box sing-box-tiny; do
+            apk info -e "$pkg" > /dev/null 2>&1 && apk del "$pkg" > /dev/null 2>&1 || true
+        done
+    elif command -v opkg > /dev/null 2>&1; then
+        for pkg in luci-i18n-podkop-ru luci-app-podkop podkop podkop-engine-full podkop-engine sing-box sing-box-tiny; do
+            opkg list-installed 2> /dev/null | grep -q "^${pkg} " && opkg remove --force-depends "$pkg" > /dev/null 2>&1 || true
+        done
+    fi
+
+    rm -f "$BIN" "$ROOT/etc/init.d/podkop" "$ROOT/etc/init.d/podkop-engine" "$ROOT/etc/init.d/sing-box" "$ROOT/usr/bin/sing-box"
+    rm -f "$I18N/podkop.ru.lmo" "$ROOT/usr/share/rpcd/acl.d/luci-app-podkop.json"
+    rm -rf "$LIB" "$VIEW" "$ROOT/tmp/sing-box" "$ROOT/tmp/podkop"* "$ROOT/var/lock/podkop"*
+    rm -rf "$ROOT"/root/rtr-subs-backup-*
+    rm -f "$ROOT"/tmp/luci-indexcache* 2> /dev/null || true
+    rm -rf "$ROOT"/tmp/luci-modulecache 2> /dev/null || true
+
+    if [ "$KEEP_CONFIG" = "0" ]; then
+        rm -f "$ROOT/etc/config/podkop" "$ROOT/etc/config/podkop-opkg" "$ROOT/etc/config/podkop.apk-new"
+        rm -f "$ROOT/etc/config/sing-box" "$ROOT/etc/config/sing-box-opkg" "$ROOT/etc/config/sing-box.apk-new"
+        rm -rf "$ROOT/etc/podkop"
+        say "Конфигурация и кэш подписок удалены."
+    else
+        rm -f "$ROOT/etc/config/podkop-opkg" "$ROOT/etc/config/podkop.apk-new"
+    fi
+
+    say "Полное удаление завершено."
+}
+
 detect_arch() {
     arch=""
     if [ -f "$ROOT/etc/openwrt_release" ]; then
@@ -114,9 +320,9 @@ detect_arch() {
     printf '%s' "$arch"
 }
 
-install_podkop_base() {
-    say "Устанавливаю базовый Podkop ($PODKOP_TAG)..."
+prepare_podkop_base() {
     PK_WORK="$WORK/pk_pkgs"
+    [ -d "$PK_WORK" ] && [ -s "$PK_WORK/.ready" ] && return 0
     mkdir -p "$PK_WORK"
 
     # В репозитории itdoginfo/podkop тег называется "0.7.24" (без "v")
@@ -151,6 +357,13 @@ luci-i18n-podkop-ru-${TAG_CLEAN}.ipk
         wget -qO "$PK_WORK/$fname" "$url" || die "не удалось скачать $url"
         [ -s "$PK_WORK/$fname" ] || die "скачанный файл $fname пуст"
     done
+    : > "$PK_WORK/.ready"
+}
+
+install_podkop_base() {
+    say "Устанавливаю базовый Podkop ($PODKOP_TAG)..."
+    prepare_podkop_base
+    TAG_CLEAN="${PODKOP_TAG#v}"
 
     say "Устанавливаю пакеты Podkop $TAG_CLEAN..."
     if [ "$PKG_EXT" = "apk" ]; then
@@ -190,9 +403,11 @@ luci-i18n-podkop-ru-${TAG_CLEAN}.ipk
 
 get_payload() {
     PAYLOAD="$WORK/payload"
+    [ -s "$PAYLOAD/.ready" ] && return 0
     mkdir -p "$PAYLOAD"
     if [ -f "$0" ] && grep -q '^#PAYLOAD#$' "$0" 2> /dev/null; then
         sed '1,/^#PAYLOAD#$/d' "$0" | base64 -d | tar xzf - -C "$PAYLOAD" || die "не удалось распаковать встроенные файлы"
+        : > "$PAYLOAD/.ready"
         return
     fi
     case "$RAW_BASE" in *OWNER/REPO*) die "RTR_SUBS_RAW не задан" ;; esac
@@ -200,11 +415,12 @@ get_payload() {
         wget -qO "$PAYLOAD/$f" "$RAW_BASE/files/$f" || die "не удалось скачать $f из $RAW_BASE/files/$f"
         [ -s "$PAYLOAD/$f" ] || die "скачанный файл $f пуст"
     done
+    : > "$PAYLOAD/.ready"
 }
 
 install_addon() {
     if [ ! -f "$LIB/constants.sh" ]; then
-        warn "Podkop не найден на устройстве. Запускаю чистую установку $PODKOP_TAG..."
+        warn "Podkop не найден на устройстве. Запускаю установку $PODKOP_TAG..."
         install_podkop_base
     fi
 
@@ -420,35 +636,36 @@ core_installed() {
     return 1
 }
 
-install_core() {
-    if core_installed; then
-        say "Ядро podkop-engine уже установлено: $(sing-box version 2> /dev/null | head -n 1)"
-        return
-    fi
+CORE_FILE=""
+CORE_EXT=""
+CORE_ARCH=""
+
+prepare_core() {
+    [ -n "$CORE_FILE" ] && [ -s "$WORK/$CORE_FILE" ] && return 0
 
     if command -v apk > /dev/null 2>&1; then
-        EXT="apk"
+        CORE_EXT="apk"
     elif command -v opkg > /dev/null 2>&1; then
-        EXT="ipk"
+        CORE_EXT="ipk"
     else
         die "не найден ни opkg, ни apk"
     fi
 
-    ARCH_NAME="$(detect_arch)"
-    [ -n "$ARCH_NAME" ] || die "не удалось определить архитектуру устройства"
-    file="${PE_FLAVOR}_${PE_VERSION}_openwrt_${ARCH_NAME}.${EXT}"
-    url="https://github.com/$PE_REPO/releases/download/v$PE_VERSION/$file"
+    CORE_ARCH="$(detect_arch)"
+    [ -n "$CORE_ARCH" ] || die "не удалось определить архитектуру устройства"
+    CORE_FILE="${PE_FLAVOR}_${PE_VERSION}_openwrt_${CORE_ARCH}.${CORE_EXT}"
+    url="https://github.com/$PE_REPO/releases/download/v$PE_VERSION/$CORE_FILE"
 
-    say "Архитектура: $ARCH_NAME. Скачиваю $file"
-    if ! wget -qO "$WORK/$file" "$url"; then
-        if [ "$EXT" = "apk" ]; then
+    say "Архитектура: $CORE_ARCH. Скачиваю $CORE_FILE"
+    if ! wget -qO "$WORK/$CORE_FILE" "$url"; then
+        if [ "$CORE_EXT" = "apk" ]; then
             SHORT_ARCH="$(apk --print-arch 2> /dev/null || true)"
-            if [ -n "$SHORT_ARCH" ] && [ "$SHORT_ARCH" != "$ARCH_NAME" ]; then
-                warn "пакет для $ARCH_NAME не найден, пробую $SHORT_ARCH"
-                ARCH_NAME="$SHORT_ARCH"
-                file="${PE_FLAVOR}_${PE_VERSION}_openwrt_${ARCH_NAME}.${EXT}"
-                url="https://github.com/$PE_REPO/releases/download/v$PE_VERSION/$file"
-                wget -qO "$WORK/$file" "$url" || die "не удалось скачать $url"
+            if [ -n "$SHORT_ARCH" ] && [ "$SHORT_ARCH" != "$CORE_ARCH" ]; then
+                warn "пакет для $CORE_ARCH не найден, пробую $SHORT_ARCH"
+                CORE_ARCH="$SHORT_ARCH"
+                CORE_FILE="${PE_FLAVOR}_${PE_VERSION}_openwrt_${CORE_ARCH}.${CORE_EXT}"
+                url="https://github.com/$PE_REPO/releases/download/v$PE_VERSION/$CORE_FILE"
+                wget -qO "$WORK/$CORE_FILE" "$url" || die "не удалось скачать $url"
             else
                 die "не удалось скачать $url"
             fi
@@ -457,56 +674,87 @@ install_core() {
         fi
     fi
 
-    want="$(expected_sha256 "$file")"
-    have="$(sha256sum "$WORK/$file" | cut -d' ' -f1)"
+    want="$(expected_sha256 "$CORE_FILE")"
+    have="$(sha256sum "$WORK/$CORE_FILE" | cut -d' ' -f1)"
     if [ -n "$want" ]; then
         [ "$want" = "$have" ] || die "контрольная сумма не совпала: ожидалась $want, получена $have"
         say "Контрольная сумма совпала: $have"
     elif [ "$PE_ALLOW_UNVERIFIED" = "1" ]; then
         warn "контрольная сумма в базе не найдена ($have), продолжаю установку"
     else
-        die "контрольная сумма $file неизвестна ($have). Запустите с PE_ALLOW_UNVERIFIED=1"
+        die "контрольная сумма $CORE_FILE неизвестна ($have). Запустите с PE_ALLOW_UNVERIFIED=1"
     fi
+}
+
+install_core() {
+    if core_installed; then
+        say "Ядро podkop-engine уже установлено: $(sing-box version 2> /dev/null | head -n 1)"
+        return
+    fi
+
+    prepare_core
 
     mkdir -p "$BACKUP"
     [ -f "$ROOT/usr/bin/sing-box" ] && cp "$ROOT/usr/bin/sing-box" "$BACKUP/sing-box.orig"
 
-    if [ "$EXT" = "ipk" ]; then
+    if [ "$CORE_EXT" = "ipk" ]; then
         opkg update > /dev/null 2>&1 || true
     fi
 
     [ -x "$ROOT/etc/init.d/podkop" ] && "$ROOT/etc/init.d/podkop" stop || true
 
-    if [ "$EXT" = "ipk" ]; then
+    if [ "$CORE_EXT" = "ipk" ]; then
         opkg remove --force-depends sing-box sing-box-tiny > /dev/null 2>&1 || true
-        opkg install "$WORK/$file" || die "установка ядра ($file) через opkg не удалась"
+        opkg install "$WORK/$CORE_FILE" || die "установка ядра ($CORE_FILE) через opkg не удалась"
     else
         APK_SYS_ARCH="$(apk --print-arch 2> /dev/null || true)"
-        if [ -n "$APK_SYS_ARCH" ] && [ "$APK_SYS_ARCH" != "$ARCH_NAME" ]; then
+        if [ -n "$APK_SYS_ARCH" ] && [ "$APK_SYS_ARCH" != "$CORE_ARCH" ]; then
             mkdir -p "$ROOT/etc/apk"
             if [ ! -f "$ROOT/etc/apk/arch" ]; then
                 printf '%s\n' "$APK_SYS_ARCH" > "$ROOT/etc/apk/arch"
             fi
-            if ! grep -qx "$ARCH_NAME" "$ROOT/etc/apk/arch" 2> /dev/null; then
-                printf '%s\n' "$ARCH_NAME" >> "$ROOT/etc/apk/arch"
+            if ! grep -qx "$CORE_ARCH" "$ROOT/etc/apk/arch" 2> /dev/null; then
+                printf '%s\n' "$CORE_ARCH" >> "$ROOT/etc/apk/arch"
             fi
         fi
 
         apk del sing-box sing-box-tiny > /dev/null 2>&1 || true
-        apk add --allow-untrusted --force-overwrite "$WORK/$file" 2> /dev/null \
-            || apk add --allow-untrusted --force-overwrite --arch "$ARCH_NAME" "$WORK/$file" 2> /dev/null \
-            || apk add --allow-untrusted "$WORK/$file" \
-            || die "установка ядра ($file) через apk не удалась"
+        apk add --allow-untrusted --force-overwrite "$WORK/$CORE_FILE" 2> /dev/null \
+            || apk add --allow-untrusted --force-overwrite --arch "$CORE_ARCH" "$WORK/$CORE_FILE" 2> /dev/null \
+            || apk add --allow-untrusted "$WORK/$CORE_FILE" \
+            || die "установка ядра ($CORE_FILE) через apk не удалась"
     fi
 
     say "Ядро установлено: $(sing-box version 2> /dev/null | head -n 1)"
 }
 
-[ "$DO_ADDON" = "1" ] && install_addon
-[ "$DO_CORE" = "1" ] && install_core
+if [ "$DO_PURGE" = "1" ]; then
+    ask_keep_config "n"
+    purge_podkop_all
+    say ""
+    say "Готово: Podkop и дополнение rtr-subs полностью удалены."
+    exit 0
+fi
 
+if [ "$DO_CLEAN" = "1" ]; then
+    ask_keep_config "y"
+    save_user_config
+    # Download all required files BEFORE removing the current installation
+    prepare_podkop_base
+    get_payload
+    [ "$DO_CORE" = "1" ] && prepare_core
+    purge_podkop_all
+    install_podkop_base
+    install_addon
+    [ "$DO_CORE" = "1" ] && install_core
+    restore_user_config
+else
+    [ "$DO_ADDON" = "1" ] && install_addon
+    [ "$DO_CORE" = "1" ] && install_core
+fi
 
 if [ -x "$ROOT/etc/init.d/podkop" ]; then
+    "$ROOT/etc/init.d/podkop" enable > /dev/null 2>&1 || true
     say "Перезапускаю Podkop"
     "$ROOT/etc/init.d/podkop" restart || warn "не удалось перезапустить Podkop"
 fi
