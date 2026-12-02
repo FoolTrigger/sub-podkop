@@ -1020,11 +1020,12 @@ _subscription_expected_country() {
 # Outputs tab-separated: ip<TAB>cc<TAB>country<TAB>city<TAB>isp
 _subscription_geo_probe() {
     local proxy="$1"
-    local timeout="${2:-7}"
-    local raw out
+    local timeout="${2:-4}"
+    local raw out rc
 
-    raw="$(curl -fsS --connect-timeout 4 --max-time "$timeout" -x "http://$proxy" "https://ipwho.is/" 2> /dev/null || true)"
-    if [ -n "$raw" ]; then
+    raw="$(curl -fsS --connect-timeout 3 --max-time "$timeout" -x "http://$proxy" "https://ipwho.is/" 2> /dev/null)"
+    rc=$?
+    if [ "$rc" -eq 0 ] && [ -n "$raw" ]; then
         out="$(printf '%s' "$raw" | jq -r '
             def clean: tostring | split("\t") | join(" ") | split("\r") | join(" ") | split("\n") | join(" ");
             if .success == true then
@@ -1040,9 +1041,12 @@ _subscription_geo_probe() {
             printf '%s\n' "$out"
             return 0
         fi
+    elif [ "$rc" -ne 0 ] && [ "$rc" -ne 22 ]; then
+        # Proxy/TLS/timeout error (anything other than HTTP >=400): node is unreachable, fail fast
+        return 1
     fi
 
-    raw="$(curl -fsS --connect-timeout 4 --max-time "$timeout" -x "http://$proxy" "http://ip-api.com/json/?fields=status,country,countryCode,city,isp,query" 2> /dev/null || true)"
+    raw="$(curl -fsS --connect-timeout 3 --max-time "$timeout" -x "http://$proxy" "http://ip-api.com/json/?fields=status,country,countryCode,city,isp,query" 2> /dev/null || true)"
     if [ -n "$raw" ]; then
         out="$(printf '%s' "$raw" | jq -r '
             def clean: tostring | split("\t") | join(" ") | split("\r") | join(" ") | split("\n") | join(" ");
@@ -1061,7 +1065,7 @@ _subscription_geo_probe() {
         fi
     fi
 
-    raw="$(curl -fsS --connect-timeout 4 --max-time "$timeout" -x "http://$proxy" "https://api.ipify.org" 2> /dev/null | tr -d ' \t\r\n' | cut -c1-45 || true)"
+    raw="$(curl -fsS --connect-timeout 3 --max-time "$timeout" -x "http://$proxy" "https://api.ipify.org" 2> /dev/null | tr -d ' \t\r\n' | cut -c1-45 || true)"
     if [ -n "$raw" ]; then
         printf '%s\t\t\t\t\n' "$raw"
         return 0
@@ -1375,7 +1379,7 @@ subscription_check_nodes() {
         fi
 
         ip=""; cc=""; country=""; city=""; isp=""
-        if res="$(_subscription_geo_probe "$probe_proxy" 7)"; then
+        if res="$(_subscription_geo_probe "$probe_proxy" 4)"; then
             IFS="$tab" read -r ip cc country city isp << EOF
 $res
 EOF
@@ -1415,10 +1419,10 @@ EOF
     return 0
 }
 
-# Launches subscription_check_nodes in the background for LuCI (avoids HTTP timeouts)
+# Launches subscription_check_nodes fully detached in the background for LuCI (avoids rpcd/XHR timeouts)
 subscription_start_node_check() {
     local section="$1"
-    local pid_file existing_pid cache
+    local pid_file existing_pid cache total out_file now
 
     case "$section" in
     '' | */* | *..*)
@@ -1435,25 +1439,45 @@ subscription_start_node_check() {
 
     mkdir -p "$SUBSCRIPTION_CACHE_DIR"
     chmod 700 "$SUBSCRIPTION_CACHE_DIR"
-    pid_file="$(subscription_nodes_file "$section").pid"
+    out_file="$(subscription_nodes_file "$section")"
+    pid_file="$out_file.pid"
 
     if [ -s "$pid_file" ]; then
         existing_pid="$(cat "$pid_file" 2> /dev/null || true)"
-        if [ -n "$existing_pid" ] && kill -0 "$existing_pid" 2> /dev/null; then
+        if [ -n "$existing_pid" ] && [ "$existing_pid" != "starting" ] && kill -0 "$existing_pid" 2> /dev/null; then
             echo '{"started":false,"already_running":true}'
             return 0
         fi
     fi
 
-    /usr/bin/podkop check_subscription_nodes "$section" < /dev/null > /dev/null 2>&1 &
-    echo $! > "$pid_file"
+    total="$(wc -l < "$cache" | tr -d ' ')"
+    now="$(date +%s 2> /dev/null || echo 0)"
+    echo "starting" > "$pid_file"
+    printf '{"exists":true,"running":true,"checked":0,"total":%s,"checked_at":%s,"error":null,"mismatches":0,"shared_ips":[],"nodes":[]}\n' \
+        "$total" "$now" > "$out_file"
+
+    # Double-fork and close all inherited FDs > 2 so rpcd/uhttpd returns immediately
+    (
+        (
+            for fd in /proc/self/fd/*; do
+                fd="${fd##*/}"
+                case "$fd" in '' | *[!0-9]* | 0 | 1 | 2) ;; *) eval "exec ${fd}>&-" 2> /dev/null || true ;; esac
+            done
+            if command -v setsid > /dev/null 2>&1; then
+                exec setsid /usr/bin/podkop check_subscription_nodes "$section" < /dev/null > /dev/null 2>&1
+            else
+                exec /usr/bin/podkop check_subscription_nodes "$section" < /dev/null > /dev/null 2>&1
+            fi
+        ) &
+    )
+
     echo '{"started":true}'
 }
 
 # Prints the latest node GeoIP/IP check JSON for LuCI
 subscription_get_node_check_json() {
     local section="$1"
-    local out_file pid_file existing_pid
+    local out_file pid_file existing_pid checked_at now
 
     case "$section" in
     '' | */* | *..*)
@@ -1468,7 +1492,15 @@ subscription_get_node_check_json() {
     if [ -s "$out_file" ]; then
         if grep -q '"running":true' "$out_file" 2> /dev/null; then
             existing_pid="$(cat "$pid_file" 2> /dev/null || true)"
-            if [ -z "$existing_pid" ] || ! kill -0 "$existing_pid" 2> /dev/null; then
+            if [ "$existing_pid" = "starting" ]; then
+                checked_at="$(jq -r '.checked_at // 0' "$out_file" 2> /dev/null || echo 0)"
+                now="$(date +%s 2> /dev/null || echo 0)"
+                if [ $((now - checked_at)) -le 5 ]; then
+                    cat "$out_file"
+                    return 0
+                fi
+            fi
+            if [ -z "$existing_pid" ] || [ "$existing_pid" = "starting" ] || ! kill -0 "$existing_pid" 2> /dev/null; then
                 jq -c '.running = false | .error = (.error // "Check process stopped unexpectedly")' "$out_file" 2> /dev/null || cat "$out_file"
                 return 0
             fi

@@ -142,8 +142,20 @@ start_main() {
     /etc/init.d/sing-box start
 
     log "Nice"
-    list_update &
-    echo $! > /var/run/podkop_list_update.pid
+    if [ "$SUBSCRIPTION_NO_FETCH" -eq 1 ]; then
+        (
+            (
+                for fd in /proc/self/fd/*; do
+                    fd="${fd##*/}"
+                    case "$fd" in '' | *[!0-9]* | 0 | 1 | 2) ;; *) eval "exec ${fd}>&-" 2> /dev/null || true ;; esac
+                done
+                list_update < /dev/null > /dev/null 2>&1
+            ) &
+        )
+    else
+        list_update &
+        echo $! > /var/run/podkop_list_update.pid
+    fi
 }
 
 stop_main() {
