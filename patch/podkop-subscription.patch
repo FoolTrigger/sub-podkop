@@ -1,7 +1,7 @@
-diff -ruN a/fe-app-podkop/locales/podkop.pot b/fe-app-podkop/locales/podkop.pot
+diff -ruN -x node_modules orig/fe-app-podkop/locales/podkop.pot tree/fe-app-podkop/locales/podkop.pot
 --- a/fe-app-podkop/locales/podkop.pot	2026-10-11 07:13:55.000000000 +0000
-+++ b/fe-app-podkop/locales/podkop.pot	2026-11-05 10:49:44.073452237 +0000
-@@ -1154,3 +1154,95 @@
++++ b/fe-app-podkop/locales/podkop.pot	2026-11-30 12:04:53.684238946 +0000
+@@ -1154,3 +1154,137 @@
  #: ../luci-app-podkop/htdocs/luci-static/resources/view/podkop/settings.js:127
  msgid "You can select Output Network Interface, by default autodetect"
  msgstr ""
@@ -97,10 +97,52 @@ diff -ruN a/fe-app-podkop/locales/podkop.pot b/fe-app-podkop/locales/podkop.pot
 +#: ../luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js
 +msgid "Every 1 day"
 +msgstr ""
-diff -ruN a/fe-app-podkop/locales/podkop.ru.po b/fe-app-podkop/locales/podkop.ru.po
++
++msgid "The filter is too long (up to 300 characters)"
++msgstr ""
++
++msgid "The filter must be a single line"
++msgstr ""
++
++msgid "Invalid regular expression"
++msgstr ""
++
++msgid "Include Nodes Matching"
++msgstr ""
++
++msgid "Keep only the nodes whose name matches this regular expression (case-insensitive). Example: VPN#|Poland. Leave empty to keep all nodes"
++msgstr ""
++
++msgid "Exclude Nodes Matching"
++msgstr ""
++
++msgid "Drop the nodes whose name matches this regular expression. Applied after the include filter. Example: Russia|Moscow"
++msgstr ""
++
++msgid "Letters, digits, spaces and the characters . _ ( ) / + : , - are allowed (up to 64)"
++msgstr ""
++
++msgid "Device OS"
++msgstr ""
++
++msgid "Value of the x-device-os header sent with the subscription request, for example Android or iOS. Empty: OpenWrt"
++msgstr ""
++
++msgid "OS Version"
++msgstr ""
++
++msgid "Value of the x-ver-os header, for example 14. Empty: the OpenWrt release"
++msgstr ""
++
++msgid "Device Model"
++msgstr ""
++
++msgid "Value of the x-device-model header, for example SM-S918B. Empty: the router model"
++msgstr ""
+diff -ruN -x node_modules orig/fe-app-podkop/locales/podkop.ru.po tree/fe-app-podkop/locales/podkop.ru.po
 --- a/fe-app-podkop/locales/podkop.ru.po	2026-10-11 07:13:55.000000000 +0000
-+++ b/fe-app-podkop/locales/podkop.ru.po	2026-11-05 10:49:44.073479277 +0000
-@@ -823,3 +823,72 @@
++++ b/fe-app-podkop/locales/podkop.ru.po	2026-11-30 12:04:53.684859119 +0000
+@@ -823,3 +823,114 @@
  
  msgid "You can select Output Network Interface, by default autodetect"
  msgstr "Вы можете выбрать выходной сетевой интерфейс, по умолчанию он определяется автоматически."
@@ -173,9 +215,51 @@ diff -ruN a/fe-app-podkop/locales/podkop.ru.po b/fe-app-podkop/locales/podkop.ru
 +
 +msgid "Every 1 day"
 +msgstr "Каждый день"
-diff -ruN a/fe-app-podkop/src/podkop/methods/custom/getDashboardSections.ts b/fe-app-podkop/src/podkop/methods/custom/getDashboardSections.ts
++
++msgid "The filter is too long (up to 300 characters)"
++msgstr "Фильтр слишком длинный (до 300 символов)"
++
++msgid "The filter must be a single line"
++msgstr "Фильтр должен быть в одну строку"
++
++msgid "Invalid regular expression"
++msgstr "Некорректное регулярное выражение"
++
++msgid "Include Nodes Matching"
++msgstr "Оставить узлы по маске"
++
++msgid "Keep only the nodes whose name matches this regular expression (case-insensitive). Example: VPN#|Poland. Leave empty to keep all nodes"
++msgstr "Оставить только узлы, имя которых подходит под это регулярное выражение (без учёта регистра). Пример: VPN#|Польша. Пусто: оставить все узлы"
++
++msgid "Exclude Nodes Matching"
++msgstr "Исключить узлы по маске"
++
++msgid "Drop the nodes whose name matches this regular expression. Applied after the include filter. Example: Russia|Moscow"
++msgstr "Убрать узлы, имя которых подходит под это регулярное выражение. Применяется после фильтра «оставить». Пример: Россия|Москва"
++
++msgid "Letters, digits, spaces and the characters . _ ( ) / + : , - are allowed (up to 64)"
++msgstr "Допустимы буквы, цифры, пробелы и символы . _ ( ) / + : , - (до 64 символов)"
++
++msgid "Device OS"
++msgstr "ОС устройства"
++
++msgid "Value of the x-device-os header sent with the subscription request, for example Android or iOS. Empty: OpenWrt"
++msgstr "Значение заголовка x-device-os при запросе подписки, например Android или iOS. Пусто: OpenWrt"
++
++msgid "OS Version"
++msgstr "Версия ОС"
++
++msgid "Value of the x-ver-os header, for example 14. Empty: the OpenWrt release"
++msgstr "Значение заголовка x-ver-os, например 14. Пусто: версия OpenWrt"
++
++msgid "Device Model"
++msgstr "Модель устройства"
++
++msgid "Value of the x-device-model header, for example SM-S918B. Empty: the router model"
++msgstr "Значение заголовка x-device-model, например SM-S918B. Пусто: модель роутера"
+diff -ruN -x node_modules orig/fe-app-podkop/src/podkop/methods/custom/getDashboardSections.ts tree/fe-app-podkop/src/podkop/methods/custom/getDashboardSections.ts
 --- a/fe-app-podkop/src/podkop/methods/custom/getDashboardSections.ts	2026-10-11 07:13:55.000000000 +0000
-+++ b/fe-app-podkop/src/podkop/methods/custom/getDashboardSections.ts	2026-11-05 10:49:44.074587852 +0000
++++ b/fe-app-podkop/src/podkop/methods/custom/getDashboardSections.ts	2026-11-30 03:47:18.610106391 +0000
 @@ -26,6 +26,25 @@
      }),
    );
@@ -228,9 +312,9 @@ diff -ruN a/fe-app-podkop/src/podkop/methods/custom/getDashboardSections.ts b/fe
              ...(section.urltest_fallback_links ?? []),
            ];
  
-diff -ruN a/fe-app-podkop/src/podkop/methods/custom/tests/getDashboardSections.test.js b/fe-app-podkop/src/podkop/methods/custom/tests/getDashboardSections.test.js
+diff -ruN -x node_modules orig/fe-app-podkop/src/podkop/methods/custom/tests/getDashboardSections.test.js tree/fe-app-podkop/src/podkop/methods/custom/tests/getDashboardSections.test.js
 --- a/fe-app-podkop/src/podkop/methods/custom/tests/getDashboardSections.test.js	2026-10-11 07:13:55.000000000 +0000
-+++ b/fe-app-podkop/src/podkop/methods/custom/tests/getDashboardSections.test.js	2026-11-05 10:49:44.074663588 +0000
++++ b/fe-app-podkop/src/podkop/methods/custom/tests/getDashboardSections.test.js	2026-11-30 03:47:18.610211957 +0000
 @@ -12,7 +12,10 @@
      .splitProxyString,
  }));
@@ -299,9 +383,9 @@ diff -ruN a/fe-app-podkop/src/podkop/methods/custom/tests/getDashboardSections.t
 +    expect(await tileNames()).toEqual(['Fastest', 'main-1-out']);
 +  });
 +});
-diff -ruN a/fe-app-podkop/src/podkop/methods/shell/index.ts b/fe-app-podkop/src/podkop/methods/shell/index.ts
+diff -ruN -x node_modules orig/fe-app-podkop/src/podkop/methods/shell/index.ts tree/fe-app-podkop/src/podkop/methods/shell/index.ts
 --- a/fe-app-podkop/src/podkop/methods/shell/index.ts	2026-10-11 07:13:55.000000000 +0000
-+++ b/fe-app-podkop/src/podkop/methods/shell/index.ts	2026-11-05 10:49:44.074881188 +0000
++++ b/fe-app-podkop/src/podkop/methods/shell/index.ts	2026-11-30 03:47:18.610294514 +0000
 @@ -86,4 +86,10 @@
      ),
    getSingBoxFeatures: async () =>
@@ -313,9 +397,9 @@ diff -ruN a/fe-app-podkop/src/podkop/methods/shell/index.ts b/fe-app-podkop/src/
 +  getSubscriptionHwid: async () =>
 +    callBaseMethod<string>(Podkop.AvailableMethods.GET_SUBSCRIPTION_HWID),
  };
-diff -ruN a/fe-app-podkop/src/podkop/types.ts b/fe-app-podkop/src/podkop/types.ts
+diff -ruN -x node_modules orig/fe-app-podkop/src/podkop/types.ts tree/fe-app-podkop/src/podkop/types.ts
 --- a/fe-app-podkop/src/podkop/types.ts	2026-10-11 07:13:55.000000000 +0000
-+++ b/fe-app-podkop/src/podkop/types.ts	2026-11-05 10:49:44.076054362 +0000
++++ b/fe-app-podkop/src/podkop/types.ts	2026-11-30 03:47:18.610383201 +0000
 @@ -66,6 +66,8 @@
      CHECK_LOGS = 'check_logs',
      GET_SYSTEM_INFO = 'get_system_info',
@@ -351,9 +435,9 @@ diff -ruN a/fe-app-podkop/src/podkop/types.ts b/fe-app-podkop/src/podkop/types.t
      | ConfigProxySelectorSection
      | ConfigProxyUrlSection
      | ConfigProxyOutboundSection
-diff -ruN a/luci-app-podkop/htdocs/luci-static/resources/view/podkop/main.js b/luci-app-podkop/htdocs/luci-static/resources/view/podkop/main.js
+diff -ruN -x node_modules orig/luci-app-podkop/htdocs/luci-static/resources/view/podkop/main.js tree/luci-app-podkop/htdocs/luci-static/resources/view/podkop/main.js
 --- a/luci-app-podkop/htdocs/luci-static/resources/view/podkop/main.js	2026-10-11 07:13:55.000000000 +0000
-+++ b/luci-app-podkop/htdocs/luci-static/resources/view/podkop/main.js	2026-11-05 10:49:44.078188183 +0000
++++ b/luci-app-podkop/htdocs/luci-static/resources/view/podkop/main.js	2026-11-30 03:47:18.610717276 +0000
 @@ -623,6 +623,8 @@
      AvailableMethods2["CHECK_LOGS"] = "check_logs";
      AvailableMethods2["GET_SYSTEM_INFO"] = "get_system_info";
@@ -413,9 +497,9 @@ diff -ruN a/luci-app-podkop/htdocs/luci-static/resources/view/podkop/main.js b/l
            ...section.urltest_fallback_links ?? []
          ];
          const outbounds = (outbound?.value?.all ?? []).map((code) => proxies.find((item) => item.code === code)).map((item, index) => ({
-diff -ruN a/luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js b/luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js
+diff -ruN -x node_modules orig/luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js tree/luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js
 --- a/luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js	2026-10-11 07:13:55.000000000 +0000
-+++ b/luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js	2026-11-05 10:49:44.078451789 +0000
++++ b/luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js	2026-11-30 12:04:53.526361405 +0000
 @@ -2,6 +2,7 @@
  "require form";
  "require baseclass";
@@ -432,7 +516,7 @@ diff -ruN a/luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js 
    o.value("outbound", _("Outbound Config"));
    o.default = "url";
    o.depends("connection_type", "proxy");
-@@ -128,6 +130,119 @@
+@@ -128,6 +130,224 @@
      return validation.message;
    };
  
@@ -512,6 +596,69 @@ diff -ruN a/luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js 
 +      .catch(() => "-");
 +  };
 +
++  const validateDeviceValue = function (section_id, value) {
++    if (!value || value.length === 0) {
++      return true;
++    }
++
++    if (!/^[A-Za-z0-9._() /+:,-]{1,64}$/.test(value)) {
++      return _("Letters, digits, spaces and the characters . _ ( ) / + : , - are allowed (up to 64)");
++    }
++
++    return true;
++  };
++
++  o = section.option(
++    form.Value,
++    "subscription_device_os",
++    _("Device OS"),
++    _("Value of the x-device-os header sent with the subscription request, for example Android or iOS. Empty: OpenWrt")
++  );
++  o.depends({
++    proxy_config_type: "subscription",
++    subscription_hwid_mode: "auto",
++  });
++  o.depends({
++    proxy_config_type: "subscription",
++    subscription_hwid_mode: "custom",
++  });
++  o.placeholder = "Android";
++  o.validate = validateDeviceValue;
++
++  o = section.option(
++    form.Value,
++    "subscription_os_version",
++    _("OS Version"),
++    _("Value of the x-ver-os header, for example 14. Empty: the OpenWrt release")
++  );
++  o.depends({
++    proxy_config_type: "subscription",
++    subscription_hwid_mode: "auto",
++  });
++  o.depends({
++    proxy_config_type: "subscription",
++    subscription_hwid_mode: "custom",
++  });
++  o.placeholder = "14";
++  o.validate = validateDeviceValue;
++
++  o = section.option(
++    form.Value,
++    "subscription_device_model",
++    _("Device Model"),
++    _("Value of the x-device-model header, for example SM-S918B. Empty: the router model")
++  );
++  o.depends({
++    proxy_config_type: "subscription",
++    subscription_hwid_mode: "auto",
++  });
++  o.depends({
++    proxy_config_type: "subscription",
++    subscription_hwid_mode: "custom",
++  });
++  o.placeholder = "SM-S918B";
++  o.validate = validateDeviceValue;
++
 +  o = section.option(
 +    form.Value,
 +    "subscription_user_agent",
@@ -536,6 +683,48 @@ diff -ruN a/luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js 
 +    return true;
 +  };
 +
++  const validateNodeFilter = function (section_id, value) {
++    if (!value || value.length === 0) {
++      return true;
++    }
++
++    if (value.length > 300) {
++      return _("The filter is too long (up to 300 characters)");
++    }
++
++    if (/[\r\n]/.test(value)) {
++      return _("The filter must be a single line");
++    }
++
++    try {
++      new RegExp(value);
++    } catch (e) {
++      return _("Invalid regular expression");
++    }
++
++    return true;
++  };
++
++  o = section.option(
++    form.Value,
++    "subscription_include",
++    _("Include Nodes Matching"),
++    _("Keep only the nodes whose name matches this regular expression (case-insensitive). Example: VPN#|Poland. Leave empty to keep all nodes")
++  );
++  o.depends("proxy_config_type", "subscription");
++  o.placeholder = "VPN#|Poland";
++  o.validate = validateNodeFilter;
++
++  o = section.option(
++    form.Value,
++    "subscription_exclude",
++    _("Exclude Nodes Matching"),
++    _("Drop the nodes whose name matches this regular expression. Applied after the include filter. Example: Russia|Moscow")
++  );
++  o.depends("proxy_config_type", "subscription");
++  o.placeholder = "Russia|Moscow";
++  o.validate = validateNodeFilter;
++
 +  o = section.option(
 +    form.ListValue,
 +    "subscription_update_interval",
@@ -552,7 +741,7 @@ diff -ruN a/luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js 
    if (singBoxFeatures.includes("urltest.fallbacks")) {
      o = section.option(
        form.DynamicList,
-@@ -136,6 +251,7 @@
+@@ -136,6 +356,7 @@
        _("Used in this order only while none of the URLTest proxy links responds")
      );
      o.depends("proxy_config_type", "urltest");
@@ -560,7 +749,7 @@ diff -ruN a/luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js 
      o.validate = function (section_id, value) {
        // Optional
        if (!value || value.length === 0) {
-@@ -164,6 +280,7 @@
+@@ -164,6 +385,7 @@
    o.value("5m", _("Every 5 minutes"));
    o.default = "3m";
    o.depends("proxy_config_type", "urltest");
@@ -568,7 +757,7 @@ diff -ruN a/luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js 
  
    o = section.option(
      form.Value,
-@@ -174,6 +291,7 @@
+@@ -174,6 +396,7 @@
    o.default = "50";
    o.rmempty = false;
    o.depends("proxy_config_type", "urltest");
@@ -576,7 +765,7 @@ diff -ruN a/luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js 
    o.validate = function (section_id, value) {
      if (!value || value.length === 0) {
        return true;
-@@ -201,6 +319,7 @@
+@@ -201,6 +424,7 @@
    o.default = "https://www.gstatic.com/generate_204";
    o.rmempty = false;
    o.depends("proxy_config_type", "urltest");
@@ -584,7 +773,7 @@ diff -ruN a/luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js 
  
    o.validate = function (section_id, value) {
      if (!value || value.length === 0) {
-@@ -228,6 +347,7 @@
+@@ -228,6 +452,7 @@
      o.value("custom", _("Custom URL"));
      o.default = "default";
      o.depends("proxy_config_type", "urltest");
@@ -592,7 +781,7 @@ diff -ruN a/luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js 
  
      o = section.option(
        form.Value,
-@@ -241,6 +361,10 @@
+@@ -241,6 +466,10 @@
      o.default = "https://speed.cloudflare.com/__down?bytes=65536";
      o.rmempty = false;
      o.depends({ proxy_config_type: "urltest", urltest_download_check: "custom" });
@@ -603,10 +792,19 @@ diff -ruN a/luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js 
  
      o.validate = function (section_id, value) {
        if (!value || value.length === 0) {
-diff -ruN a/luci-app-podkop/po/ru/podkop.po b/luci-app-podkop/po/ru/podkop.po
+@@ -755,7 +984,7 @@
+     _("Resolve real IP for routing"),
+     _("Enable DNS resolve to get real IP when routing"),
+   );
+-  o.default = "0";
++  o.default = "1";
+   o.rmempty = false;
+   o.depends("connection_type", "proxy");
+   o.depends("connection_type", "vpn");
+diff -ruN -x node_modules orig/luci-app-podkop/po/ru/podkop.po tree/luci-app-podkop/po/ru/podkop.po
 --- a/luci-app-podkop/po/ru/podkop.po	2026-10-11 07:13:55.000000000 +0000
-+++ b/luci-app-podkop/po/ru/podkop.po	2026-11-05 10:49:44.078764038 +0000
-@@ -823,3 +823,72 @@
++++ b/luci-app-podkop/po/ru/podkop.po	2026-11-30 12:04:53.683509353 +0000
+@@ -823,3 +823,114 @@
  
  msgid "You can select Output Network Interface, by default autodetect"
  msgstr "Вы можете выбрать выходной сетевой интерфейс, по умолчанию он определяется автоматически."
@@ -679,10 +877,52 @@ diff -ruN a/luci-app-podkop/po/ru/podkop.po b/luci-app-podkop/po/ru/podkop.po
 +
 +msgid "Every 1 day"
 +msgstr "Каждый день"
-diff -ruN a/luci-app-podkop/po/templates/podkop.pot b/luci-app-podkop/po/templates/podkop.pot
++
++msgid "The filter is too long (up to 300 characters)"
++msgstr "Фильтр слишком длинный (до 300 символов)"
++
++msgid "The filter must be a single line"
++msgstr "Фильтр должен быть в одну строку"
++
++msgid "Invalid regular expression"
++msgstr "Некорректное регулярное выражение"
++
++msgid "Include Nodes Matching"
++msgstr "Оставить узлы по маске"
++
++msgid "Keep only the nodes whose name matches this regular expression (case-insensitive). Example: VPN#|Poland. Leave empty to keep all nodes"
++msgstr "Оставить только узлы, имя которых подходит под это регулярное выражение (без учёта регистра). Пример: VPN#|Польша. Пусто: оставить все узлы"
++
++msgid "Exclude Nodes Matching"
++msgstr "Исключить узлы по маске"
++
++msgid "Drop the nodes whose name matches this regular expression. Applied after the include filter. Example: Russia|Moscow"
++msgstr "Убрать узлы, имя которых подходит под это регулярное выражение. Применяется после фильтра «оставить». Пример: Россия|Москва"
++
++msgid "Letters, digits, spaces and the characters . _ ( ) / + : , - are allowed (up to 64)"
++msgstr "Допустимы буквы, цифры, пробелы и символы . _ ( ) / + : , - (до 64 символов)"
++
++msgid "Device OS"
++msgstr "ОС устройства"
++
++msgid "Value of the x-device-os header sent with the subscription request, for example Android or iOS. Empty: OpenWrt"
++msgstr "Значение заголовка x-device-os при запросе подписки, например Android или iOS. Пусто: OpenWrt"
++
++msgid "OS Version"
++msgstr "Версия ОС"
++
++msgid "Value of the x-ver-os header, for example 14. Empty: the OpenWrt release"
++msgstr "Значение заголовка x-ver-os, например 14. Пусто: версия OpenWrt"
++
++msgid "Device Model"
++msgstr "Модель устройства"
++
++msgid "Value of the x-device-model header, for example SM-S918B. Empty: the router model"
++msgstr "Значение заголовка x-device-model, например SM-S918B. Пусто: модель роутера"
+diff -ruN -x node_modules orig/luci-app-podkop/po/templates/podkop.pot tree/luci-app-podkop/po/templates/podkop.pot
 --- a/luci-app-podkop/po/templates/podkop.pot	2026-10-11 07:13:55.000000000 +0000
-+++ b/luci-app-podkop/po/templates/podkop.pot	2026-11-05 10:49:44.078868796 +0000
-@@ -1154,3 +1154,95 @@
++++ b/luci-app-podkop/po/templates/podkop.pot	2026-11-30 12:04:53.682833665 +0000
+@@ -1154,3 +1154,137 @@
  #: ../luci-app-podkop/htdocs/luci-static/resources/view/podkop/settings.js:127
  msgid "You can select Output Network Interface, by default autodetect"
  msgstr ""
@@ -778,9 +1018,51 @@ diff -ruN a/luci-app-podkop/po/templates/podkop.pot b/luci-app-podkop/po/templat
 +#: ../luci-app-podkop/htdocs/luci-static/resources/view/podkop/section.js
 +msgid "Every 1 day"
 +msgstr ""
-diff -ruN a/podkop/files/usr/bin/podkop b/podkop/files/usr/bin/podkop
++
++msgid "The filter is too long (up to 300 characters)"
++msgstr ""
++
++msgid "The filter must be a single line"
++msgstr ""
++
++msgid "Invalid regular expression"
++msgstr ""
++
++msgid "Include Nodes Matching"
++msgstr ""
++
++msgid "Keep only the nodes whose name matches this regular expression (case-insensitive). Example: VPN#|Poland. Leave empty to keep all nodes"
++msgstr ""
++
++msgid "Exclude Nodes Matching"
++msgstr ""
++
++msgid "Drop the nodes whose name matches this regular expression. Applied after the include filter. Example: Russia|Moscow"
++msgstr ""
++
++msgid "Letters, digits, spaces and the characters . _ ( ) / + : , - are allowed (up to 64)"
++msgstr ""
++
++msgid "Device OS"
++msgstr ""
++
++msgid "Value of the x-device-os header sent with the subscription request, for example Android or iOS. Empty: OpenWrt"
++msgstr ""
++
++msgid "OS Version"
++msgstr ""
++
++msgid "Value of the x-ver-os header, for example 14. Empty: the OpenWrt release"
++msgstr ""
++
++msgid "Device Model"
++msgstr ""
++
++msgid "Value of the x-device-model header, for example SM-S918B. Empty: the router model"
++msgstr ""
+diff -ruN -x node_modules orig/podkop/files/usr/bin/podkop tree/podkop/files/usr/bin/podkop
 --- a/podkop/files/usr/bin/podkop	2026-10-11 07:13:55.000000000 +0000
-+++ b/podkop/files/usr/bin/podkop	2026-11-05 10:49:44.204138815 +0000
++++ b/podkop/files/usr/bin/podkop	2026-11-30 03:47:18.611678970 +0000
 @@ -20,6 +20,7 @@
  check_required_file "$PODKOP_LIB/sing_box_config_facade.sh"
  check_required_file "$PODKOP_LIB/logging.sh"
@@ -868,6 +1150,15 @@ diff -ruN a/podkop/files/usr/bin/podkop b/podkop/files/usr/bin/podkop
              if [ -z "$urltest_proxy_links" ]; then
                  log "URLTest proxy links is not set. Aborted." "fatal"
                  exit 1
+@@ -961,7 +975,7 @@
+     config_get remote_domain_lists "$section" "remote_domain_lists"
+     config_get remote_subnet_lists "$section" "remote_subnet_lists"
+     config_get section_connection_type "$section" "connection_type"
+-    config_get_bool resolve_real_ip_for_routing "$section" "resolve_real_ip_for_routing" 0
++    config_get_bool resolve_real_ip_for_routing "$section" "resolve_real_ip_for_routing" 1
+ 
+     case "$section_connection_type" in
+     proxy | vpn)
 @@ -1889,6 +1903,8 @@
          -e 's/\(list urltest_proxy_links\).*/\1 '\''MASKED'\''/g' \
          -e 's/\(list urltest_fallback_links\).*/\1 '\''MASKED'\''/g' \
@@ -903,9 +1194,9 @@ diff -ruN a/podkop/files/usr/bin/podkop b/podkop/files/usr/bin/podkop
  check_proxy)
      check_proxy
      ;;
-diff -ruN a/podkop/files/usr/lib/constants.sh b/podkop/files/usr/lib/constants.sh
+diff -ruN -x node_modules orig/podkop/files/usr/lib/constants.sh tree/podkop/files/usr/lib/constants.sh
 --- a/podkop/files/usr/lib/constants.sh	2026-10-11 07:13:55.000000000 +0000
-+++ b/podkop/files/usr/lib/constants.sh	2026-11-05 10:49:44.206203522 +0000
++++ b/podkop/files/usr/lib/constants.sh	2026-11-30 03:47:18.611896271 +0000
 @@ -14,6 +14,11 @@
  COREUTILS_BASE64_REQUIRED_VERSION="9.7"
  RT_TABLE_NAME="podkop"
@@ -918,10 +1209,10 @@ diff -ruN a/podkop/files/usr/lib/constants.sh b/podkop/files/usr/lib/constants.s
  ## nft
  NFT_TABLE_NAME="PodkopTable"
  NFT_LOCALV4_SET_NAME="localv4"
-diff -ruN a/podkop/files/usr/lib/subscription.sh b/podkop/files/usr/lib/subscription.sh
+diff -ruN -x node_modules orig/podkop/files/usr/lib/subscription.sh tree/podkop/files/usr/lib/subscription.sh
 --- a/podkop/files/usr/lib/subscription.sh	1970-01-01 00:00:00.000000000 +0000
-+++ b/podkop/files/usr/lib/subscription.sh	2026-11-05 10:49:44.207486065 +0000
-@@ -0,0 +1,331 @@
++++ b/podkop/files/usr/lib/subscription.sh	2026-11-30 12:04:53.514131785 +0000
+@@ -0,0 +1,518 @@
 +# shellcheck shell=ash
 +# Subscription support: a section with proxy_config_type 'subscription' gets its
 +# proxy links from a subscription URL. The links are cached on flash, so podkop
@@ -971,6 +1262,36 @@ diff -ruN a/podkop/files/usr/lib/subscription.sh b/podkop/files/usr/lib/subscrip
 +    esac
 +}
 +
++# Device identity sent together with the HWID (see subscription_hwid_mode). Filled by
++# subscription_resolve_identity: the configured value, or the one of this router.
++SUBSCRIPTION_DEVICE_OS=""
++SUBSCRIPTION_OS_VERSION=""
++SUBSCRIPTION_DEVICE_MODEL=""
++
++subscription_resolve_identity() {
++    local section="$1"
++
++    config_get SUBSCRIPTION_DEVICE_OS "$section" "subscription_device_os"
++    config_get SUBSCRIPTION_OS_VERSION "$section" "subscription_os_version"
++    config_get SUBSCRIPTION_DEVICE_MODEL "$section" "subscription_device_model"
++
++    [ -n "$SUBSCRIPTION_DEVICE_OS" ] || SUBSCRIPTION_DEVICE_OS="OpenWrt"
++    [ -n "$SUBSCRIPTION_OS_VERSION" ] || SUBSCRIPTION_OS_VERSION="$(grep OPENWRT_RELEASE /etc/os-release 2> /dev/null | cut -d'"' -f2)"
++    [ -n "$SUBSCRIPTION_OS_VERSION" ] || SUBSCRIPTION_OS_VERSION="OpenWrt"
++    [ -n "$SUBSCRIPTION_DEVICE_MODEL" ] || SUBSCRIPTION_DEVICE_MODEL="$(cat /tmp/sysinfo/model 2> /dev/null)"
++    [ -n "$SUBSCRIPTION_DEVICE_MODEL" ] || SUBSCRIPTION_DEVICE_MODEL="router"
++}
++
++# Succeeds when the HWID is safe to put into a header (letters, digits, . _ -; 1..128)
++_subscription_valid_hwid() {
++    printf '%s' "$1" | grep -Eq '^[A-Za-z0-9._-]{1,128}$'
++}
++
++# Succeeds when a device header value is safe (letters, digits, space and . _ ( ) / + : , -; 1..64)
++_subscription_valid_device_value() {
++    printf '%s' "$1" | grep -Eq '^[A-Za-z0-9._() /+:,-]{1,64}$'
++}
++
 +# Downloads the subscription into a file; prints the first line of curl's error, if any
 +# Arguments: url, output file, hwid (may be empty), user agent, timeout, proxy address (may be empty)
 +_subscription_download() {
@@ -981,15 +1302,13 @@ diff -ruN a/podkop/files/usr/lib/subscription.sh b/podkop/files/usr/lib/subscrip
 +    local timeout="$5"
 +    local proxy="$6"
 +
-+    local os_version device_model error_file
-+    os_version="$(grep OPENWRT_RELEASE /etc/os-release 2> /dev/null | cut -d'"' -f2)"
-+    device_model="$(cat /tmp/sysinfo/model 2> /dev/null)"
++    local error_file
 +    error_file="$output.err"
 +
 +    set -- -fsSL --connect-timeout 8 --max-time "$timeout" -A "$user_agent" -o "$output"
 +    if [ -n "$hwid" ]; then
-+        set -- "$@" -H "x-hwid: $hwid" -H "x-device-os: OpenWrt" \
-+            -H "x-ver-os: ${os_version:-OpenWrt}" -H "x-device-model: ${device_model:-router}"
++        set -- "$@" -H "x-hwid: $hwid" -H "x-device-os: ${SUBSCRIPTION_DEVICE_OS:-OpenWrt}" \
++            -H "x-ver-os: ${SUBSCRIPTION_OS_VERSION:-OpenWrt}" -H "x-device-model: ${SUBSCRIPTION_DEVICE_MODEL:-router}"
 +    fi
 +    [ -n "$proxy" ] && set -- "$@" -x "http://$proxy"
 +
@@ -1035,9 +1354,53 @@ diff -ruN a/podkop/files/usr/lib/subscription.sh b/podkop/files/usr/lib/subscrip
 +    esac
 +}
 +
++# Succeeds when "host" and "port" look like a real proxy server address.
++# Rejects placeholders that providers use for info lines: bare numbers ("120"), 0.0.0.0, loopback,
++# "localhost", names without a dot, and ports outside 1..65535.
++_subscription_valid_server() {
++    local host="$1"
++    local port="$2"
++    local inner octet old_ifs
++
++    case "$port" in '' | *[!0-9]*) return 1 ;; esac
++    [ "${#port}" -le 5 ] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || return 1
++    [ -n "$host" ] || return 1
++
++    case "$host" in
++    \[*\])
++        inner="${host#\[}"
++        inner="${inner%\]}"
++        echo "$inner" | grep -Eq '^[0-9A-Fa-f:.]+$' || return 1
++        case "$inner" in *:*) ;; *) return 1 ;; esac
++        case "$inner" in :: | ::1) return 1 ;; esac
++        return 0
++        ;;
++    esac
++
++    # IPv4 literal
++    if echo "$host" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$'; then
++        old_ifs="$IFS"
++        IFS=.
++        # shellcheck disable=SC2086
++        set -- $host
++        IFS="$old_ifs"
++        for octet in "$@"; do
++            [ "${#octet}" -le 3 ] && [ "$octet" -le 255 ] || return 1
++        done
++        case "$1" in 0 | 127) return 1 ;; esac
++        return 0
++    fi
++
++    # host name: dotted labels, the last one not numeric
++    [ "${#host}" -le 253 ] || return 1
++    echo "$host" | grep -Eq '^([A-Za-z0-9_]([A-Za-z0-9_-]*[A-Za-z0-9_])?\.)+[A-Za-z0-9_]([A-Za-z0-9_-]*[A-Za-z0-9_])?$' || return 1
++    echo "${host##*.}" | grep -Eq '^[0-9]+$' && return 1
++    return 0
++}
++
 +# Reads links from stdin and prints the ones podkop can use, one per line
 +_subscription_filter_links() {
-+    local link scheme transport has_decode_link=0
++    local link scheme transport hostport has_decode_link=0
 +
 +    sing_box_has_feature "tools.decode-link" && has_decode_link=1
 +
@@ -1056,6 +1419,14 @@ diff -ruN a/podkop/files/usr/lib/subscription.sh b/podkop/files/usr/lib/subscrip
 +
 +            if ! echo "$link" | grep -Eq '^[a-z0-9]+://[^@/?#]+@[^/?#]+:[0-9]+'; then
 +                log "Skipped a subscription link: unsupported $scheme link format" "debug"
++                continue
++            fi
++
++            hostport="${link#*://}"
++            hostport="${hostport%%[/?#]*}"
++            hostport="${hostport##*@}"
++            if ! _subscription_valid_server "${hostport%:*}" "${hostport##*:}"; then
++                log "Skipped a subscription node: invalid server address '${hostport%:*}' ($scheme, port ${hostport##*:})" "warn"
 +                continue
 +            fi
 +
@@ -1080,11 +1451,70 @@ diff -ruN a/podkop/files/usr/lib/subscription.sh b/podkop/files/usr/lib/subscrip
 +        done
 +}
 +
++# Succeeds when the extended regular expression is valid (an empty one is valid)
++_subscription_valid_regex() {
++    [ -z "$1" ] && return 0
++    printf '' | grep -Eq -e "$1" 2> /dev/null
++    [ $? -ne 2 ]
++}
++
++# Prints a percent-decoded copy of $1. Portable: awk turns %XX into octal escapes that
++# printf '%b' understands everywhere (the \xHH escape is not available in every shell).
++_subscription_decode_name() {
++    local escaped
++    escaped="$(printf '%s' "$1" | awk '
++        BEGIN { hex = "0123456789abcdef" }
++        {
++            s = $0; n = length(s); out = ""
++            for (i = 1; i <= n; i++) {
++                c = substr(s, i, 1)
++                if (c == "%" && i + 2 <= n) {
++                    hi = index(hex, tolower(substr(s, i + 1, 1))) - 1
++                    lo = index(hex, tolower(substr(s, i + 2, 1))) - 1
++                    if (hi >= 0 && lo >= 0) {
++                        out = out sprintf("\\0%03o", hi * 16 + lo)
++                        i += 2
++                        continue
++                    }
++                }
++                if (c == "\\") c = "\\\\"
++                out = out c
++            }
++            print out
++        }')"
++    printf '%b' "$escaped"
++}
++
++# Reads links from stdin and prints those whose node name passes the filters.
++# The node name is the percent-decoded fragment of the link.
++# Arguments: include regex (empty = all), exclude regex (empty = none); case-insensitive.
++_subscription_filter_by_name() {
++    local include="$1"
++    local exclude="$2"
++    local link frag name
++
++    while IFS= read -r link; do
++        case "$link" in
++        *'#'*) frag="${link#*#}" ;;
++        *) frag="" ;;
++        esac
++        name="$(_subscription_decode_name "$frag")"
++
++        if [ -n "$include" ] && ! printf '%s\n' "$name" | grep -Eiq -e "$include"; then
++            continue
++        fi
++        if [ -n "$exclude" ] && printf '%s\n' "$name" | grep -Eiq -e "$exclude"; then
++            continue
++        fi
++        printf '%s\n' "$link"
++    done
++}
++
 +# Downloads the subscription of the section and refreshes its links cache.
 +# Returns 0 when the subscription was downloaded and has usable links.
 +subscription_refresh() {
 +    local section="$1"
-+    local url user_agent timeout hwid proxy_address raw links cache cache_tmp count
++    local url user_agent timeout hwid proxy_address raw links cache cache_tmp count total include exclude filtered new_sig old_sig
 +
 +    config_get url "$section" "subscription_url"
 +    config_get user_agent "$section" "subscription_user_agent" "$SUBSCRIPTION_DEFAULT_USER_AGENT"
@@ -1096,6 +1526,19 @@ diff -ruN a/podkop/files/usr/lib/subscription.sh b/podkop/files/usr/lib/subscrip
 +    fi
 +
 +    hwid="$(subscription_get_hwid "$section")"
++    subscription_resolve_identity "$section"
++    if [ -n "$hwid" ]; then
++        # fail closed: a wrong identity would use up a device slot at the provider
++        local bad=""
++        _subscription_valid_hwid "$hwid" || bad="$bad subscription_hwid"
++        _subscription_valid_device_value "$SUBSCRIPTION_DEVICE_OS" || bad="$bad subscription_device_os"
++        _subscription_valid_device_value "$SUBSCRIPTION_OS_VERSION" || bad="$bad subscription_os_version"
++        _subscription_valid_device_value "$SUBSCRIPTION_DEVICE_MODEL" || bad="$bad subscription_device_model"
++        if [ -n "$bad" ]; then
++            log "Invalid value in the $section section, nothing was requested:$bad" "error"
++            return 1
++        fi
++    fi
 +    proxy_address="$(get_service_proxy_address)"
 +    raw="$(mktemp)"
 +    links="$(mktemp)"
@@ -1133,6 +1576,8 @@ diff -ruN a/podkop/files/usr/lib/subscription.sh b/podkop/files/usr/lib/subscrip
 +        fi
 +    fi
 +
++    cache="$(subscription_cache_file "$section")"
++
 +    count="$(grep -c '' "$links")"
 +    if [ "$count" -eq 0 ]; then
 +        log "The subscription of $section contains no supported links (vless, trojan, ss, hysteria2). Check the subscription URL, HWID and User-Agent settings" "error"
@@ -1140,14 +1585,47 @@ diff -ruN a/podkop/files/usr/lib/subscription.sh b/podkop/files/usr/lib/subscrip
 +        return 1
 +    fi
 +
-+    cache="$(subscription_cache_file "$section")"
++    # Optional node filter. A broken or empty-result filter drops the cache on purpose:
++    # silently keeping stale, unfiltered nodes would route traffic through the wrong exits.
++    config_get include "$section" "subscription_include"
++    config_get exclude "$section" "subscription_exclude"
++    if [ -n "$include$exclude" ]; then
++        total="$count"
++        if ! _subscription_valid_regex "$include" || ! _subscription_valid_regex "$exclude"; then
++            log "Invalid regular expression in the node filter of $section (include: '$include', exclude: '$exclude')" "error"
++            rm -f "$raw" "$links" "$cache"
++            return 1
++        fi
++        filtered="$(mktemp)"
++        _subscription_filter_by_name "$include" "$exclude" < "$links" > "$filtered"
++        mv "$filtered" "$links"
++        count="$(grep -c '' "$links")"
++        if [ "$count" -eq 0 ]; then
++            log "None of the $total nodes of the subscription of $section matches the node filter (include: '$include', exclude: '$exclude')" "error"
++            rm -f "$raw" "$links" "$cache"
++            return 1
++        fi
++        log "Subscription of $section: $count of $total nodes match the node filter" "info"
++    fi
++
 +    if [ "$(md5sum < "$links")" != "$({ md5sum < "$cache"; } 2> /dev/null)" ]; then
++        # The node names (the part after '#') only matter for the dashboard: providers put changing
++        # counters (used traffic, ping) into them. Only a change of the links themselves needs a
++        # reload, which would reset every open connection.
++        new_sig="$(sed 's/#.*$//' "$links" | md5sum)"
++        old_sig="$({ sed 's/#.*$//' "$cache" | md5sum; } 2> /dev/null)"
++
 +        mkdir -p "$SUBSCRIPTION_CACHE_DIR"
 +        chmod 700 "$SUBSCRIPTION_CACHE_DIR"
 +        cache_tmp="$cache.tmp"
 +        cp "$links" "$cache_tmp" && chmod 600 "$cache_tmp" && mv "$cache_tmp" "$cache"
-+        SUBSCRIPTION_CHANGED=1
-+        log "Subscription of $section updated: $count links" "info"
++
++        if [ "$new_sig" != "$old_sig" ]; then
++            SUBSCRIPTION_CHANGED=1
++            log "Subscription of $section updated: $count links" "info"
++        else
++            log "Subscription of $section: only node names changed, no reload needed" "debug"
++        fi
 +    else
 +        log "Subscription of $section is up to date: $count links" "debug"
 +    fi

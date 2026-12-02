@@ -58,7 +58,7 @@ function validateDNS(value) {
 
 // src/validators/validateUrl.ts
 function validateUrl(url, protocols = ["http:", "https:"]) {
-  if (!url.length) {
+  if (!url || !url.length) {
     return { valid: false, message: _("Invalid URL format") };
   }
   const hasValidProtocol = protocols.some((p) => url.indexOf(p + "//") === 0);
@@ -67,11 +67,23 @@ function validateUrl(url, protocols = ["http:", "https:"]) {
       valid: false,
       message: _("URL must use one of the following protocols:") + " " + protocols.join(", ")
     };
-  const regex = new RegExp(
-    `^(?:${protocols.map((p) => p.replace(":", "")).join("|")})://(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,}(?::\\d+)?(?:/[^\\s]*)?$`
-  );
-  if (regex.test(url)) {
-    return { valid: true, message: _("Valid") };
+  if (/\s/.test(url)) {
+    return { valid: false, message: _("Invalid URL format") };
+  }
+  try {
+    const parsed = new URL(url);
+    if (!protocols.includes(parsed.protocol) || !parsed.hostname) {
+      return { valid: false, message: _("Invalid URL format") };
+    }
+    const host = parsed.hostname;
+    const isIPv4 = /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) && host.split(".").every((o) => Number(o) <= 255);
+    const isIPv6 = host.startsWith("[") && host.endsWith("]") && host.includes(":");
+    const isDomain = /^(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z0-9-]{2,}$/.test(host);
+    if (isIPv4 || isIPv6 || isDomain) {
+      return { valid: true, message: _("Valid") };
+    }
+  } catch (_e) {
+    return { valid: false, message: _("Invalid URL format") };
   }
   return { valid: false, message: _("Invalid URL format") };
 }
@@ -624,6 +636,7 @@ var Podkop;
     AvailableMethods2["GET_SYSTEM_INFO"] = "get_system_info";
     AvailableMethods2["GET_SING_BOX_FEATURES"] = "get_sing_box_features";
     AvailableMethods2["GET_SUBSCRIPTION_LINKS"] = "get_subscription_links";
+    AvailableMethods2["GET_SUBSCRIPTION_INFO"] = "get_subscription_info";
     AvailableMethods2["GET_SUBSCRIPTION_HWID"] = "get_subscription_hwid";
   })(AvailableMethods = Podkop2.AvailableMethods || (Podkop2.AvailableMethods = {}));
   let AvailableClashAPIMethods;
@@ -704,6 +717,9 @@ var PodkopShellMethods = {
   getSubscriptionLinks: async (section) => callBaseMethod(Podkop.AvailableMethods.GET_SUBSCRIPTION_LINKS, [
     section
   ]),
+  getSubscriptionInfo: async (section) => callBaseMethod(Podkop.AvailableMethods.GET_SUBSCRIPTION_INFO, [
+    section
+  ]),
   getSubscriptionHwid: async () => callBaseMethod(Podkop.AvailableMethods.GET_SUBSCRIPTION_HWID)
 };
 
@@ -724,14 +740,17 @@ async function getDashboardSections() {
     })
   );
   const subscriptionLinks = {};
+  const subscriptionInfos = {};
   await Promise.all(
     configSections.filter(
       (section) => section.connection_type === "proxy" && section.proxy_config_type === "subscription"
     ).map(async (section) => {
-      const response = await PodkopShellMethods.getSubscriptionLinks(
-        section[".name"]
-      );
-      subscriptionLinks[section[".name"]] = response.success && Array.isArray(response.data) ? response.data : [];
+      const [linksResp, infoResp] = await Promise.all([
+        PodkopShellMethods.getSubscriptionLinks(section[".name"]),
+        PodkopShellMethods.getSubscriptionInfo(section[".name"])
+      ]);
+      subscriptionLinks[section[".name"]] = linksResp.success && Array.isArray(linksResp.data) ? linksResp.data : [];
+      subscriptionInfos[section[".name"]] = infoResp.success && infoResp.data && typeof infoResp.data === "object" ? infoResp.data : null;
     })
   );
   const data = configSections.filter(
@@ -813,21 +832,50 @@ async function getDashboardSections() {
           (proxy) => proxy.code === `${section[".name"]}-urltest-out`
         );
         const proxyLinks = section.proxy_config_type === "subscription" ? subscriptionLinks[section[".name"]] ?? [] : section.urltest_proxy_links ?? [];
-        const links = [
-          ...proxyLinks,
-          ...section.urltest_fallback_links ?? []
-        ];
+        const fallbackLinks = section.urltest_fallback_links ?? [];
+        const secNameEsc = section[".name"].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const nodeRe = new RegExp(`^${secNameEsc}-(\\d+)-out$`);
+        const fbRe = new RegExp(`^${secNameEsc}-fallback-(\\d+)-out$`);
+        const resolveLinkByCode = (code, fallbackIndex) => {
+          if (code) {
+            const nm = nodeRe.exec(code);
+            if (nm) return proxyLinks[Number(nm[1]) - 1];
+            const fm = fbRe.exec(code);
+            if (fm) return fallbackLinks[Number(fm[1]) - 1];
+          }
+          return [...proxyLinks, ...fallbackLinks][fallbackIndex];
+        };
         const outbounds = (outbound?.value?.all ?? []).map((code) => proxies.find((item) => item.code === code)).map((item, index) => ({
           code: item?.code || "",
-          displayName: getProxyUrlName(links[index]) || item?.value?.name || "",
+          displayName: getProxyUrlName(resolveLinkByCode(item?.code, index)) || item?.value?.name || "",
           latency: item?.value?.history?.[0]?.delay || 0,
           type: item?.value?.type || "",
           selected: selector?.value?.now === item?.code
         }));
+        let subtitle = "";
+        if (section.proxy_config_type === "subscription") {
+          const info = subscriptionInfos[section[".name"]];
+          if (info && info.exists && info.has_userinfo) {
+            const parts = [];
+            const used = (Number(info.upload) || 0) + (Number(info.download) || 0);
+            const total = Number(info.total) || 0;
+            if (total > 0) {
+              parts.push(`${prettyBytes(used)} / ${prettyBytes(total)}`);
+            } else if (used > 0) {
+              parts.push(prettyBytes(used));
+            }
+            if (Number(info.expire) > 0) {
+              const d = new Date(Number(info.expire) * 1e3);
+              parts.push(_("expires %s").format(d.toLocaleDateString()));
+            }
+            subtitle = parts.join(" • ");
+          }
+        }
         return {
           withTagSelect: true,
           code: selector?.code || section[".name"],
           displayName: section[".name"],
+          subtitle,
           outbounds: [
             {
               code: outbound?.code || "",
@@ -1834,7 +1882,10 @@ function renderDefaultState({
         {
           class: "pdk_dashboard-page__outbound-section__title-section__title"
         },
-        section.displayName
+        section.subtitle ? [
+          section.displayName,
+          E("span", { style: "font-weight: normal; font-size: 0.85em; opacity: 0.75; margin-left: 8px;" }, section.subtitle)
+        ] : section.displayName
       ),
       latencyFetching ? E("div", { class: "skeleton", style: "width: 99px; height: 28px" }) : E(
         "button",
@@ -4833,7 +4884,14 @@ function maskIP(ip = "") {
 // src/helpers/getProxyUrlName.ts
 function getProxyUrlName(url) {
   try {
-    const [_link, hash] = url.split("#");
+    if (!url || typeof url !== "string") {
+      return "";
+    }
+    const idx = url.indexOf("#");
+    if (idx === -1) {
+      return "";
+    }
+    const hash = url.slice(idx + 1);
     if (!hash) {
       return "";
     }

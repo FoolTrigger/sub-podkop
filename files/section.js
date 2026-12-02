@@ -6,6 +6,56 @@
 "require tools.widgets as widgets";
 "require view.podkop.main as main";
 
+let cachedAutoHwidPromise = null;
+
+function getAutoHwid() {
+  if (!cachedAutoHwidPromise) {
+    cachedAutoHwidPromise = fs
+      .exec("/usr/bin/podkop", ["get_subscription_hwid"])
+      .then((res) => JSON.parse(res.stdout) || "-")
+      .catch(() => "-");
+  }
+  return cachedAutoHwidPromise;
+}
+
+function formatBytesShort(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1000) return `${n} B`;
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const exp = Math.min(Math.floor(Math.log10(n) / 3), units.length - 1);
+  return `${Number((n / Math.pow(1000, exp)).toPrecision(3))} ${units[exp]}`;
+}
+
+function formatSubscriptionStatus(info) {
+  if (!info || !info.exists) {
+    return _("Not downloaded yet (save and apply settings, then update)");
+  }
+  const parts = [];
+  if (Number(info.node_count) > 0) {
+    if (Number(info.total_nodes) > Number(info.node_count)) {
+      parts.push(_("%d of %d nodes").format(info.node_count, info.total_nodes));
+    } else {
+      parts.push(_("%d nodes").format(info.node_count));
+    }
+  }
+  if (Number(info.updated_at) > 0) {
+    parts.push(_("updated %s").format(new Date(Number(info.updated_at) * 1000).toLocaleString()));
+  }
+  if (info.has_userinfo) {
+    const used = (Number(info.upload) || 0) + (Number(info.download) || 0);
+    const total = Number(info.total) || 0;
+    if (total > 0) {
+      parts.push(`${formatBytesShort(used)} / ${formatBytesShort(total)}`);
+    } else if (used > 0) {
+      parts.push(formatBytesShort(used));
+    }
+    if (Number(info.expire) > 0) {
+      parts.push(_("expires %s").format(new Date(Number(info.expire) * 1000).toLocaleDateString()));
+    }
+  }
+  return parts.join(" • ") || "-";
+}
+
 function createSectionContent(section, singBoxFeatures = []) {
   let o = section.option(
     form.ListValue,
@@ -141,7 +191,7 @@ function createSectionContent(section, singBoxFeatures = []) {
   o.placeholder = "https://example.com/sub/token";
   o.validate = function (section_id, value) {
     if (!value || value.length === 0) {
-      return true;
+      return _("Subscription URL must not be empty");
     }
 
     const validation = main.validateUrl(value);
@@ -200,11 +250,71 @@ function createSectionContent(section, singBoxFeatures = []) {
   });
   // The value returned by load() is what the dummy value shows
   o.load = function () {
-    return fs
-      .exec("/usr/bin/podkop", ["get_subscription_hwid"])
-      .then((res) => JSON.parse(res.stdout) || "-")
-      .catch(() => "-");
+    return getAutoHwid();
   };
+
+  const validateDeviceValue = function (section_id, value) {
+    if (!value || value.length === 0) {
+      return true;
+    }
+
+    if (!/^[A-Za-z0-9._() /+:,-]{1,64}$/.test(value)) {
+      return _("Letters, digits, spaces and the characters . _ ( ) / + : , - are allowed (up to 64)");
+    }
+
+    return true;
+  };
+
+  o = section.option(
+    form.Value,
+    "subscription_device_os",
+    _("Device OS"),
+    _("Value of the x-device-os header sent with the subscription request, for example Android or iOS. Empty: OpenWrt")
+  );
+  o.depends({
+    proxy_config_type: "subscription",
+    subscription_hwid_mode: "auto",
+  });
+  o.depends({
+    proxy_config_type: "subscription",
+    subscription_hwid_mode: "custom",
+  });
+  o.placeholder = "Android";
+  o.validate = validateDeviceValue;
+
+  o = section.option(
+    form.Value,
+    "subscription_os_version",
+    _("OS Version"),
+    _("Value of the x-ver-os header, for example 14. Empty: the OpenWrt release")
+  );
+  o.depends({
+    proxy_config_type: "subscription",
+    subscription_hwid_mode: "auto",
+  });
+  o.depends({
+    proxy_config_type: "subscription",
+    subscription_hwid_mode: "custom",
+  });
+  o.placeholder = "14";
+  o.validate = validateDeviceValue;
+
+  o = section.option(
+    form.Value,
+    "subscription_device_model",
+    _("Device Model"),
+    _("Value of the x-device-model header, for example SM-S918B. Empty: the router model")
+  );
+  o.depends({
+    proxy_config_type: "subscription",
+    subscription_hwid_mode: "auto",
+  });
+  o.depends({
+    proxy_config_type: "subscription",
+    subscription_hwid_mode: "custom",
+  });
+  o.placeholder = "SM-S918B";
+  o.validate = validateDeviceValue;
 
   o = section.option(
     form.Value,
@@ -230,6 +340,56 @@ function createSectionContent(section, singBoxFeatures = []) {
     return true;
   };
 
+  const validateNodeFilter = function (section_id, value) {
+    if (!value || value.length === 0) {
+      return true;
+    }
+
+    if (value.length > 300) {
+      return _("The filter is too long (up to 300 characters)");
+    }
+
+    if (/[\r\n]/.test(value)) {
+      return _("The filter must be a single line");
+    }
+
+    if (/^\||\|$/.test(value) || /\|\|/.test(value)) {
+      return _("The filter contains an empty branch (|)");
+    }
+
+    if (/\(\?/.test(value) || /\\[dwsDWS]/.test(value)) {
+      return _("Only POSIX ERE syntax is supported (no (?:...), \\d, \\w, \\s)");
+    }
+
+    try {
+      new RegExp(value);
+    } catch (e) {
+      return _("Invalid regular expression");
+    }
+
+    return true;
+  };
+
+  o = section.option(
+    form.Value,
+    "subscription_include",
+    _("Include Nodes Matching"),
+    _("Keep only the nodes whose name matches this regular expression (case-insensitive). Example: VPN#|Poland. Leave empty to keep all nodes")
+  );
+  o.depends("proxy_config_type", "subscription");
+  o.placeholder = "VPN#|Poland";
+  o.validate = validateNodeFilter;
+
+  o = section.option(
+    form.Value,
+    "subscription_exclude",
+    _("Exclude Nodes Matching"),
+    _("Drop the nodes whose name matches this regular expression. Applied after the include filter. Example: Russia|Moscow")
+  );
+  o.depends("proxy_config_type", "subscription");
+  o.placeholder = "Russia|Moscow";
+  o.validate = validateNodeFilter;
+
   o = section.option(
     form.ListValue,
     "subscription_update_interval",
@@ -242,6 +402,83 @@ function createSectionContent(section, singBoxFeatures = []) {
   o.value("1d", _("Every 1 day"));
   o.default = "12h";
   o.depends("proxy_config_type", "subscription");
+
+  o = section.option(
+    form.Value,
+    "subscription_max_nodes",
+    _("Max Nodes Limit"),
+    _("Maximum number of nodes to keep after filtering (0 = unlimited). Useful on routers with limited RAM")
+  );
+  o.depends("proxy_config_type", "subscription");
+  o.default = "0";
+  o.placeholder = "0";
+  o.validate = function (section_id, value) {
+    if (!value || value.length === 0) {
+      return true;
+    }
+    if (!/^[0-9]+$/.test(value) || Number(value) > 500) {
+      return _("Must be a number in the range of 0 - 500");
+    }
+    return true;
+  };
+
+  o = section.option(
+    form.DummyValue,
+    "_subscription_status",
+    _("Subscription Status"),
+    _("Cached node count, last update time, and provider traffic/expiration info")
+  );
+  o.depends("proxy_config_type", "subscription");
+  o.load = function (section_id) {
+    return fs
+      .exec("/usr/bin/podkop", ["get_subscription_info", section_id])
+      .then((res) => formatSubscriptionStatus(JSON.parse(res.stdout)))
+      .catch(() => "-");
+  };
+
+  o = section.option(
+    form.Button,
+    "_subscription_update_now",
+    _("Manual Update"),
+    _("Download the subscription right now using the currently saved settings")
+  );
+  o.depends("proxy_config_type", "subscription");
+  o.inputtitle = _("Update Subscription Now");
+  o.inputstyle = "apply";
+  o.onclick = function (ev, section_id) {
+    const btn = ev.currentTarget || ev.target;
+    if (btn) btn.disabled = true;
+
+    return fs
+      .exec("/usr/bin/podkop", ["subscription_update", section_id])
+      .then((res) => {
+        if (res.code === 0) {
+          ui.addNotification(null, E("p", {}, _("Subscription updated successfully")), "info");
+        } else {
+          ui.addNotification(
+            null,
+            E("p", {}, _("Failed to update subscription. Save & Apply settings first or check system logs")),
+            "error"
+          );
+        }
+        return fs
+          .exec("/usr/bin/podkop", ["get_subscription_info", section_id])
+          .then((infoRes) => {
+            const statusText = formatSubscriptionStatus(JSON.parse(infoRes.stdout));
+            const statusEl = document.querySelector(`[id$=".${section_id}._subscription_status"]`);
+            if (statusEl) {
+              statusEl.textContent = statusText;
+            }
+          })
+          .catch(() => {});
+      })
+      .catch((err) => {
+        ui.addNotification(null, E("p", {}, String(err || _("Update failed"))), "error");
+      })
+      .finally(() => {
+        if (btn) btn.disabled = false;
+      });
+  };
 
   if (singBoxFeatures.includes("urltest.fallbacks")) {
     o = section.option(
@@ -879,7 +1116,7 @@ function createSectionContent(section, singBoxFeatures = []) {
     _("Resolve real IP for routing"),
     _("Enable DNS resolve to get real IP when routing"),
   );
-  o.default = "0";
+  o.default = "1";
   o.rmempty = false;
   o.depends("connection_type", "proxy");
   o.depends("connection_type", "vpn");
