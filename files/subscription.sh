@@ -485,21 +485,39 @@ _subscription_extract_body_userinfo() {
     first="$(_subscription_first_char "$file")"
     if [ "$first" = "{" ]; then
         json_ui="$(_subscription_strip_bom < "$file" | jq -r '
-            def to_epoch:
-                if type == "number" then (if . > 1000000000000 then (. / 1000 | floor) else floor end)
-                elif type == "string" then
-                    if test("^[0-9]+$") then (tonumber | if . > 1000000000000 then (. / 1000 | floor) else floor end)
-                    elif test("^[0-9]{4}-[0-9]{2}-[0-9]{2}") then (sub("\\.[0-9]+"; "") | sub("Z$"; "") | strptime("%Y-%m-%dT%H:%M:%S")? // empty | mktime)
-                    else empty end
-                else empty end;
-            (.expire // .user.expire // .response.expireAt // .expireAt // .subscription_expire // empty) as $exp |
+            (.expire // .user.expire // .response.expireAt // .expireAt // .subscription_expire // "") as $exp |
             (.data_limit // .user.data_limit // .trafficLimitBytes // .response.trafficLimitBytes // 0) as $tot |
             (.used_traffic // .user.used_traffic // .usedTrafficBytes // .response.usedTrafficBytes // 0) as $used |
-            (($exp | to_epoch?) // 0) as $e |
-            if ($e > 0 or ($tot | tonumber? // 0) > 0 or ($used | tonumber? // 0) > 0) then
-                "upload=0; download=\($used | tonumber? // 0); total=\($tot | tonumber? // 0); expire=\($e)"
-            else empty end
-        ' 2> /dev/null || true)"
+            "\($exp)\t\($tot)\t\($used)"
+        ' 2> /dev/null | awk -F'\t' '
+            function iso_to_epoch(s,    y, m, d, H, M, S, a, y2, m2, days) {
+                if (s ~ /^[0-9]+$/) {
+                    v = s + 0
+                    return (v > 1000000000000) ? int(v / 1000) : v
+                }
+                if (s ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/) {
+                    y = substr(s, 1, 4) + 0
+                    m = substr(s, 6, 2) + 0
+                    d = substr(s, 9, 2) + 0
+                    H = (length(s) >= 13) ? substr(s, 12, 2) + 0 : 0
+                    M = (length(s) >= 16) ? substr(s, 15, 2) + 0 : 0
+                    S = (length(s) >= 19) ? substr(s, 18, 2) + 0 : 0
+                    a = int((14 - m) / 12)
+                    y2 = y + 4800 - a
+                    m2 = m + 12 * a - 3
+                    days = d + int((153 * m2 + 2) / 5) + 365 * y2 + int(y2 / 4) - int(y2 / 100) + int(y2 / 400) - 2472633
+                    return days * 86400 + H * 3600 + M * 60 + S
+                }
+                return 0
+            }
+            {
+                exp = iso_to_epoch($1)
+                tot = ($2 ~ /^[0-9.]+$/) ? $2 + 0 : 0
+                used = ($3 ~ /^[0-9.]+$/) ? $3 + 0 : 0
+                if (exp > 0 || tot > 0 || used > 0) {
+                    printf "upload=0; download=%.0f; total=%.0f; expire=%.0f\n", used, tot, exp
+                }
+            }' || true)"
         if [ -n "$json_ui" ]; then
             printf '%s\n' "$json_ui"
             return 0
@@ -1008,6 +1026,7 @@ _subscription_geo_probe() {
     raw="$(curl -fsS --connect-timeout 4 --max-time "$timeout" -x "http://$proxy" "https://ipwho.is/" 2> /dev/null || true)"
     if [ -n "$raw" ]; then
         out="$(printf '%s' "$raw" | jq -r '
+            def clean: tostring | split("\t") | join(" ") | split("\r") | join(" ") | split("\n") | join(" ");
             if .success == true then
                 [
                     (.ip // ""),
@@ -1015,7 +1034,7 @@ _subscription_geo_probe() {
                     (.country // ""),
                     (.city // ""),
                     (.connection.isp // .isp // "")
-                ] | map(tostring | gsub("[\t\r\n]"; " ")) | join("\t")
+                ] | map(clean) | join("\t")
             else empty end' 2> /dev/null || true)"
         if [ -n "$out" ]; then
             printf '%s\n' "$out"
@@ -1026,6 +1045,7 @@ _subscription_geo_probe() {
     raw="$(curl -fsS --connect-timeout 4 --max-time "$timeout" -x "http://$proxy" "http://ip-api.com/json/?fields=status,country,countryCode,city,isp,query" 2> /dev/null || true)"
     if [ -n "$raw" ]; then
         out="$(printf '%s' "$raw" | jq -r '
+            def clean: tostring | split("\t") | join(" ") | split("\r") | join(" ") | split("\n") | join(" ");
             if .status == "success" then
                 [
                     (.query // ""),
@@ -1033,7 +1053,7 @@ _subscription_geo_probe() {
                     (.country // ""),
                     (.city // ""),
                     (.isp // "")
-                ] | map(tostring | gsub("[\t\r\n]"; " ")) | join("\t")
+                ] | map(clean) | join("\t")
             else empty end' 2> /dev/null || true)"
         if [ -n "$out" ]; then
             printf '%s\n' "$out"
@@ -1113,12 +1133,17 @@ subscription_check_nodes() {
         return 1
     fi
 
-    config_get sing_box_config_path "settings" "config_path" "/etc/sing-box/config.json"
+    config_get sing_box_config_path "settings" "config_path"
+    [ -s "$sing_box_config_path" ] || sing_box_config_path="$(uci_get "sing-box" "main" "conffile" 2> /dev/null || true)"
+    [ -s "$sing_box_config_path" ] || sing_box_config_path="/etc/sing-box/config.json"
+    [ -s "$sing_box_config_path" ] || sing_box_config_path="/tmp/sing-box/config.json"
     tab="$(printf '\t')"
     ndjson="$(mktemp)"
     probe_cfg="$(mktemp)"
+    probe_err_file="$(mktemp)"
     decoded_file="$(mktemp)"
     probe_pid=""
+    probe_err=""
     mkdir -p "$SUBSCRIPTION_CACHE_DIR"
     chmod 700 "$SUBSCRIPTION_CACHE_DIR"
     echo $$ > "$(subscription_nodes_file "$section").pid"
@@ -1137,90 +1162,138 @@ subscription_check_nodes() {
                 curl -fs -m 5 -X PUT "$clash_url/proxies/${section}-out" -H 'Content-Type: application/json' -d "$p" > /dev/null 2>&1 || true
             fi
         fi
-        rm -f "$ndjson" "$probe_cfg" "$decoded_file" "$(subscription_nodes_file "$section").pid"
+        rm -f "$ndjson" "$probe_cfg" "$probe_err_file" "$decoded_file" "$(subscription_nodes_file "$section").pid"
     }
     trap '_probe_cleanup' EXIT INT TERM
 
-    # Try Method 1: isolated sing-box on 127.0.0.1:14600 + clash_api 127.0.0.1:14690
+    # Try Method 1: isolated sing-box on 127.0.0.1:14600 + clash_api 127.0.0.1:14690 (pure jq, no Oniguruma)
     if [ -s "$sing_box_config_path" ] && command -v sing-box > /dev/null 2>&1; then
-        jq --arg sec "$section" '
-            .outbounds as $all |
-            ($all | map(select(.tag | test("^" + $sec + "-[0-9]+-out$")))) as $sec_nodes |
-            ($sec_nodes | map(.tag)) as $probe_tags |
-            if ($probe_tags | length) == 0 then empty else
-            ([
-                $all[] | select(.type == "direct" or (.tag | test("^" + $sec + "-[0-9]+-out$")))
-            ] + (
-                [ $sec_nodes[] | .detour? // empty ] as $detours |
-                [ $all[] | select(.tag as $t | ($detours | index($t))) ]
-            ) | unique_by(.tag)) as $kept_outbounds |
-            ((.dns.servers // []) | map(select(.type != "fakeip"))) as $dns_servers |
-            {
-                log: { level: "error" },
-                dns: (if ($dns_servers | length) > 0 then {
-                    servers: $dns_servers,
-                    final: ($dns_servers[0].tag // "dns-server"),
-                    strategy: "ipv4_only"
-                } else {} end),
-                inbounds: [{
-                    type: "mixed",
-                    tag: "probe-in",
-                    listen: "127.0.0.1",
-                    listen_port: 14600
-                }],
-                outbounds: ($kept_outbounds + [{
-                    type: "selector",
-                    tag: "probe-out",
-                    outbounds: $probe_tags,
-                    default: $probe_tags[0]
-                }]),
-                route: (
-                    ({
-                        final: "probe-out",
-                        rules: []
-                    })
-                    + (if .route.default_domain_resolver? then {default_domain_resolver: .route.default_domain_resolver} else {} end)
-                    + (if .route.auto_detect_interface? != null then {auto_detect_interface: .route.auto_detect_interface} else {} end)
-                    + (if .route.default_interface? then {default_interface: .route.default_interface} else {} end)
-                ),
-                experimental: {
-                    clash_api: {
-                        external_controller: "127.0.0.1:14690"
+        local mode
+        for mode in copied minimal; do
+            jq --arg sec "$section" --arg mode "$mode" '
+                def is_digits:
+                    (length > 0) and (explode | all(. >= 48 and . <= 57));
+                def is_sec_node($s):
+                    ((.tag // "") | startswith($s + "-") and endswith("-out") and (ltrimstr($s + "-") | rtrimstr("-out") | is_digits));
+                (.outbounds // []) as $all |
+                ($all | map(select(is_sec_node($sec)))) as $sec_nodes |
+                ($sec_nodes | map(.tag)) as $probe_tags |
+                if ($probe_tags | length) == 0 then empty else
+                ([$all[] | select(.type == "direct") | .tag][0] // "direct-out") as $direct_tag |
+                ([ $sec_nodes[] | .detour? // empty ] ) as $detours |
+                (
+                    [ $all[] | select(.type == "direct" or is_sec_node($sec) or (.tag as $t | ($detours | index($t) != null))) ]
+                    | if any(.[]; .type == "direct") then . else . + [{type: "direct", tag: $direct_tag}] end
+                    | if $mode == "minimal" then map(del(.domain_resolver)) else . end
+                    | unique_by(.tag)
+                ) as $kept_outbounds |
+                (
+                    if $mode == "minimal" then
+                        [{tag: "probe-dns", type: "udp", server: "1.1.1.1", server_port: 53, detour: $direct_tag}]
+                    else
+                        ((.dns.servers // [])
+                            | map(select((.type? // "") != "fakeip" and (.address? // "") != "fakeip"))
+                            | map(if (.type? // "") != "local" and .detour? != null then .detour = $direct_tag else . end))
+                    end
+                ) as $dns_servers |
+                ($dns_servers | map(.tag // empty)) as $dns_tags |
+                (if $mode == "minimal" then "probe-dns" else ($dns_tags[0] // "") end) as $dns_final |
+                {
+                    log: { level: "error" },
+                    dns: (if ($dns_servers | length) > 0 then {
+                        servers: $dns_servers,
+                        final: $dns_final,
+                        strategy: "ipv4_only"
+                    } else {} end),
+                    inbounds: [{
+                        type: "mixed",
+                        tag: "probe-in",
+                        listen: "127.0.0.1",
+                        listen_port: 14600
+                    }],
+                    outbounds: ($kept_outbounds + [{
+                        type: "selector",
+                        tag: "probe-out",
+                        outbounds: $probe_tags,
+                        default: $probe_tags[0]
+                    }]),
+                    route: (
+                        ({
+                            final: $direct_tag,
+                            rules: [{ inbound: ["probe-in"], outbound: "probe-out" }]
+                        })
+                        + (if $mode == "minimal" then { default_domain_resolver: "probe-dns" }
+                           elif .route.default_domain_resolver? then
+                               (if (.route.default_domain_resolver | type) == "string" and ($dns_tags | index(.route.default_domain_resolver) != null) then
+                                    { default_domain_resolver: .route.default_domain_resolver }
+                                elif (.route.default_domain_resolver | type) == "object" and ($dns_tags | index(.route.default_domain_resolver.server // "") != null) then
+                                    { default_domain_resolver: .route.default_domain_resolver }
+                                elif $dns_final != "" then
+                                    { default_domain_resolver: $dns_final }
+                                else {} end)
+                           else {} end)
+                        + (if .route.auto_detect_interface? != null then { auto_detect_interface: .route.auto_detect_interface } else {} end)
+                        + (if .route.default_interface? then { default_interface: .route.default_interface } else {} end)
+                    ),
+                    experimental: {
+                        clash_api: {
+                            external_controller: "127.0.0.1:14690"
+                        }
                     }
                 }
-            }
-            end
-        ' "$sing_box_config_path" > "$probe_cfg" 2> /dev/null || : > "$probe_cfg"
+                end
+            ' "$sing_box_config_path" > "$probe_cfg" 2> "$probe_err_file" || : > "$probe_cfg"
 
-        if [ -s "$probe_cfg" ] && sing-box check -c "$probe_cfg" > /dev/null 2>&1; then
-            sing-box run -c "$probe_cfg" > /dev/null 2>&1 &
-            probe_pid=$!
-            local wait_i=0
-            while [ "$wait_i" -lt 20 ]; do
-                if curl -fs -m 1 "http://127.0.0.1:14690/version" > /dev/null 2>&1; then
-                    probe_api="http://127.0.0.1:14690"
-                    probe_proxy="127.0.0.1:14600"
+            if [ ! -s "$probe_cfg" ]; then
+                probe_err="$(head -n 2 "$probe_err_file" 2> /dev/null | tr '\n' ' ')"
+                continue
+            fi
+
+            if sing-box -c "$probe_cfg" check > "$probe_err_file" 2>&1; then
+                sing-box -c "$probe_cfg" run > "$probe_err_file" 2>&1 &
+                probe_pid=$!
+                local wait_i=0
+                while [ "$wait_i" -lt 20 ]; do
+                    if curl -fs -m 1 "http://127.0.0.1:14690/version" > /dev/null 2>&1; then
+                        probe_api="http://127.0.0.1:14690"
+                        probe_proxy="127.0.0.1:14600"
+                        break
+                    fi
+                    if ! kill -0 "$probe_pid" 2> /dev/null; then
+                        wait "$probe_pid" 2> /dev/null || true
+                        probe_pid=""
+                        probe_err="$(head -n 2 "$probe_err_file" 2> /dev/null | tr '\n' ' ')"
+                        break
+                    fi
+                    sleep 1
+                    wait_i=$((wait_i + 1))
+                done
+                if [ -n "$probe_api" ]; then
                     break
                 fi
-                sleep 1
-                wait_i=$((wait_i + 1))
-            done
-            if [ -z "$probe_api" ]; then
-                kill "$probe_pid" 2> /dev/null || true
-                wait "$probe_pid" 2> /dev/null || true
-                probe_pid=""
+                if [ -n "$probe_pid" ]; then
+                    kill "$probe_pid" 2> /dev/null || true
+                    wait "$probe_pid" 2> /dev/null || true
+                    probe_pid=""
+                    probe_err="probe clash_api did not respond on 127.0.0.1:14690"
+                fi
+            else
+                probe_err="$(head -n 2 "$probe_err_file" 2> /dev/null | tr '\n' ' ')"
             fi
-        fi
+        done
+    else
+        probe_err="sing-box config not found ($sing_box_config_path)"
     fi
 
     # Fallback Method 2: live Clash API + local mixed inbound for this section
     if [ -z "$probe_api" ]; then
-        local mixed_en mixed_port dl_via dl_sec listen_addr enable_yacd secret_key
+        local mixed_en mixed_port dl_via dl_sec listen_addr enable_yacd secret_key cand_api
         config_get_bool mixed_en "$section" "mixed_proxy_enabled" 0
         config_get mixed_port "$section" "mixed_proxy_port"
         config_get_bool dl_via "settings" "download_lists_via_proxy" 0
         config_get dl_sec "settings" "download_lists_via_proxy_section"
-        listen_addr="$(get_service_listen_address 2> /dev/null || echo "127.0.0.1")"
+        listen_addr="$(get_service_listen_address 2> /dev/null | tail -n 1 || echo "127.0.0.1")"
+        [ -n "$listen_addr" ] || listen_addr="127.0.0.1"
 
         if [ "$mixed_en" -eq 1 ] && [ -n "$mixed_port" ]; then
             probe_proxy="$listen_addr:$mixed_port"
@@ -1232,21 +1305,24 @@ subscription_check_nodes() {
             config_get_bool enable_yacd "settings" "enable_yacd" 0
             config_get secret_key "settings" "yacd_secret_key"
             [ "$enable_yacd" -eq 1 ] && [ -n "$secret_key" ] && auth_header="Authorization: Bearer $secret_key"
-            clash_url="http://${listen_addr}:${SB_CLASH_API_CONTROLLER_PORT:-9090}"
-            if [ -n "$auth_header" ]; then
-                orig_selected="$(curl -fs -m 3 -H "$auth_header" "$clash_url/proxies/${section}-out" 2> /dev/null | jq -r '.now // empty' || true)"
-            else
-                orig_selected="$(curl -fs -m 3 "$clash_url/proxies/${section}-out" 2> /dev/null | jq -r '.now // empty' || true)"
-            fi
-            if [ -n "$orig_selected" ]; then
-                live_mode=1
-                probe_api="$clash_url"
-            fi
+            for cand_api in "http://${listen_addr}:${SB_CLASH_API_CONTROLLER_PORT:-9090}" "http://127.0.0.1:${SB_CLASH_API_CONTROLLER_PORT:-9090}"; do
+                if [ -n "$auth_header" ]; then
+                    orig_selected="$(curl -fs -m 3 -H "$auth_header" "$cand_api/proxies/${section}-out" 2> /dev/null | jq -r '.now // empty' || true)"
+                else
+                    orig_selected="$(curl -fs -m 3 "$cand_api/proxies/${section}-out" 2> /dev/null | jq -r '.now // empty' || true)"
+                fi
+                if [ -n "$orig_selected" ]; then
+                    clash_url="$cand_api"
+                    live_mode=1
+                    probe_api="$cand_api"
+                    break
+                fi
+            done
         fi
     fi
 
     if [ -z "$probe_api" ] || [ -z "$probe_proxy" ]; then
-        _subscription_probe_write_json "$section" "false" "0" "0" "$ndjson" "Cannot start probe: ensure Podkop is running (or enable Mixed Proxy)"
+        _subscription_probe_write_json "$section" "false" "0" "0" "$ndjson" "Cannot start probe: ${probe_err:-ensure Podkop is running (or enable Mixed Proxy)}"
         cat "$(subscription_nodes_file "$section")"
         _probe_cleanup
         trap - EXIT INT TERM
